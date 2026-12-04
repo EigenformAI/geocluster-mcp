@@ -78,26 +78,60 @@ jobs:
           import json
           import os
           import subprocess
+          import tempfile
+          import threading
 
+          # Talk to the server like a real client: keep stdin open until each reply arrives.
+          # Closing stdin early makes the server shut down mid-request (ClosedResourceError).
           image = f"{os.environ['IMAGE']}:{os.environ['VERSION']}"
-          messages = [
-              {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
-                  "protocolVersion": "2025-06-18", "capabilities": {},
-                  "clientInfo": {"name": "ci-smoke", "version": "0"}}},
-              {"jsonrpc": "2.0", "method": "notifications/initialized"},
-              {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
-          ]
-          stdin = "".join(json.dumps(m) + "\n" for m in messages)
-          proc = subprocess.run(
+          stderr = tempfile.TemporaryFile(mode="w+")
+          proc = subprocess.Popen(
               ["docker", "run", "-i", "--rm", image],
-              input=stdin, capture_output=True, text=True, timeout=300,
+              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr, text=True,
           )
-          replies = [json.loads(line) for line in proc.stdout.splitlines() if line.strip()]
-          tools = next((r["result"]["tools"] for r in replies if r.get("id") == 2), None)
+          watchdog = threading.Timer(300, proc.kill)
+          watchdog.start()
+
+          def fail(message):
+              proc.kill()
+              stderr.seek(0)
+              print(stderr.read()[-4000:])
+              raise SystemExit(message)
+
+          def send(message):
+              proc.stdin.write(json.dumps(message) + "\n")
+              proc.stdin.flush()
+
+          def request(request_id, method, params=None):
+              send({"jsonrpc": "2.0", "id": request_id, "method": method, "params": params or {}})
+              while True:
+                  line = proc.stdout.readline()
+                  if not line:
+                      fail(f"server exited or timed out before answering {method}")
+                  try:
+                      reply = json.loads(line)
+                  except json.JSONDecodeError:
+                      fail(f"non-JSON output on stdout breaks MCP clients: {line[:500]!r}")
+                  if reply.get("id") == request_id:
+                      if "error" in reply:
+                          fail(f"{method} returned an error: {reply['error']}")
+                      return reply["result"]
+
+          request(1, "initialize", {
+              "protocolVersion": "2025-06-18", "capabilities": {},
+              "clientInfo": {"name": "ci-smoke", "version": "0"}})
+          send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+          tools = request(2, "tools/list")["tools"]
           if not tools:
-              print(proc.stderr[-4000:])
-              raise SystemExit(f"tools/list failed: {proc.stdout[-2000:]}")
+              fail("tools/list returned no tools")
           print(f"{len(tools)} tools listed")
+
+          proc.stdin.close()
+          try:
+              proc.wait(timeout=60)
+          except subprocess.TimeoutExpired:
+              fail("server did not exit after stdin closed")
+          watchdog.cancel()
           PY
 
   registry:
