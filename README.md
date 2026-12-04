@@ -120,6 +120,27 @@ For a stdio client, run the imported server directly:
 MCP_WORKSPACE_ROOT=/path/to/your/project uv run python -c 'from main import mcp; mcp.run()'
 ```
 
+### Docker (stdio, as listed in the MCP Registry)
+
+Each release tag publishes `ghcr.io/eigenformai/geocluster-mcp`, listed in the official MCP Registry as `io.github.EigenformAI/geocluster-mcp`. The container speaks stdio, and the folder you mount at `/workspace` is its workspace:
+
+```json
+{
+  "mcpServers": {
+    "geocluster": {
+      "command": "docker",
+      "args": [
+        "run", "-i", "--rm",
+        "--mount", "type=bind,src=/path/to/your/project,dst=/workspace",
+        "ghcr.io/eigenformai/geocluster-mcp:latest"
+      ]
+    }
+  }
+}
+```
+
+The container runs as UID 1000. On Linux, if your user has a different UID, add `"--user", "<your uid>:<your gid>"` before the image name so outputs can be written to the mounted folder.
+
 ## Connecting an MCP client
 
 For an SSE-capable client, point it at the server URL:
