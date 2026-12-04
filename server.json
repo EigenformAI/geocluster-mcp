@@ -1,0 +1,37 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.EigenformAI/geocluster-mcp",
+  "title": "Geocluster",
+  "description": "45 tools to clean, reproject, cluster, rank and plot geochemistry, LAS well logs and GeoTIFFs",
+  "repository": {
+    "url": "https://github.com/EigenformAI/geocluster-mcp",
+    "source": "github"
+  },
+  "websiteUrl": "https://github.com/EigenformAI/geocluster-mcp#readme",
+  "version": "0.1.0",
+  "packages": [
+    {
+      "registryType": "oci",
+      "identifier": "ghcr.io/eigenformai/geocluster-mcp:0.1.0",
+      "transport": {
+        "type": "stdio"
+      },
+      "runtimeArguments": [
+        {
+          "type": "named",
+          "name": "--mount",
+          "value": "type=bind,src={workspace_dir},dst=/workspace",
+          "description": "Mount your project folder as the server's workspace. Tools read inputs from it and write outputs to results/ beside each input.",
+          "isRequired": true,
+          "variables": {
+            "workspace_dir": {
+              "description": "Absolute path of the folder holding your data (CSV, Excel, LAS, GeoTIFF)",
+              "format": "filepath",
+              "isRequired": true
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

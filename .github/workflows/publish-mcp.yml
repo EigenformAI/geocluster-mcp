@@ -1,0 +1,139 @@
+name: Publish image and MCP Registry entry
+
+# Tag vX.Y.Z (matching pyproject.toml and server.json) to build ghcr.io/eigenformai/geocluster-mcp:X.Y.Z
+# and publish server.json to the official MCP Registry as io.github.EigenformAI/geocluster-mcp.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: ghcr.io/eigenformai/geocluster-mcp
+
+jobs:
+  image:
+    name: Build and push the container image
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Check the tag matches pyproject.toml and server.json
+        id: version
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import tomllib
+
+          tag = os.environ["RELEASE_TAG"]
+          if re.fullmatch(r"v\d+\.\d+\.\d+", tag) is None:
+              raise SystemExit(f"release tag must be vMAJOR.MINOR.PATCH, got {tag!r}")
+          version = tag[1:]
+          project = tomllib.load(open("pyproject.toml", "rb"))["project"]
+          server = json.load(open("server.json", encoding="utf-8"))
+          (package,) = server["packages"]
+          problems = []
+          if project["version"] != version:
+              problems.append(f"pyproject.toml version {project['version']!r}")
+          if server["version"] != version:
+              problems.append(f"server.json version {server['version']!r}")
+          if package["identifier"] != f"{os.environ['IMAGE']}:{version}":
+              problems.append(f"server.json identifier {package['identifier']!r}")
+          if problems:
+              raise SystemExit(f"tag {tag} does not match: " + "; ".join(problems))
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              out.write(f"version={version}\n")
+          PY
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          platforms: linux/amd64
+          tags: |
+            ${{ env.IMAGE }}:${{ steps.version.outputs.version }}
+            ${{ env.IMAGE }}:latest
+      - name: Smoke-test the image over stdio
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+
+          image = f"{os.environ['IMAGE']}:{os.environ['VERSION']}"
+          messages = [
+              {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+                  "protocolVersion": "2025-06-18", "capabilities": {},
+                  "clientInfo": {"name": "ci-smoke", "version": "0"}}},
+              {"jsonrpc": "2.0", "method": "notifications/initialized"},
+              {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+          ]
+          stdin = "".join(json.dumps(m) + "\n" for m in messages)
+          proc = subprocess.run(
+              ["docker", "run", "-i", "--rm", image],
+              input=stdin, capture_output=True, text=True, timeout=300,
+          )
+          replies = [json.loads(line) for line in proc.stdout.splitlines() if line.strip()]
+          tools = next((r["result"]["tools"] for r in replies if r.get("id") == 2), None)
+          if not tools:
+              print(proc.stderr[-4000:])
+              raise SystemExit(f"tools/list failed: {proc.stdout[-2000:]}")
+          print(f"{len(tools)} tools listed")
+          PY
+
+  registry:
+    name: Publish server.json to the MCP Registry
+    needs: image
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      # GitHub OIDC proves the io.github.EigenformAI namespace to the registry.
+      id-token: write
+      contents: read
+    env:
+      MCP_PUBLISHER_VERSION: v1.8.21
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Install cosign
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+      - name: Download and verify mcp-publisher
+        run: |
+          set -euo pipefail
+          archive="mcp-publisher_linux_amd64.tar.gz"
+          base_url="https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}"
+          curl --fail --location --silent --show-error --output "$archive" "$base_url/$archive"
+          curl --fail --location --silent --show-error --output "$archive.sigstore.json" "$base_url/$archive.sigstore.json"
+          cosign verify-blob \
+            --bundle "$archive.sigstore.json" \
+            --certificate-identity "https://github.com/modelcontextprotocol/registry/.github/workflows/release.yml@refs/tags/${MCP_PUBLISHER_VERSION}" \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+            "$archive"
+          tar xzf "$archive" mcp-publisher
+          rm -f "$archive" "$archive.sigstore.json"
+      - name: Authenticate to the MCP Registry
+        run: ./mcp-publisher login github-oidc
+      - name: Publish server.json
+        # The registry reads the image's label, so the ghcr.io package must be public.
+        # New ghcr.io packages start private: make it public once, then use "Re-run failed jobs".
+        run: ./mcp-publisher publish
