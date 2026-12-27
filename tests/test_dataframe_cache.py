@@ -58,7 +58,9 @@ def test_concurrent_misses_on_one_file_share_one_read(workspace, monkeypatch):
 
 def test_concurrent_loads_of_many_files_under_a_tiny_budget(workspace, monkeypatch):
     monkeypatch.setattr(C, "MAX_CACHE_MB", 1)
-    paths = [write(workspace / f"f{i}.csv", rows=3000, label=str(i)) for i in range(6)]
+    # Two integer columns per file: each fits even the shared limit, but six exceed the budget.
+    paths = [write(workspace / f"f{i}.csv", rows=20_000, label=str(i)) for i in range(6)]
+    evictions = C.stats()["evictions"]
     errors = []
 
     def load(p):
@@ -74,7 +76,9 @@ def test_concurrent_loads_of_many_files_under_a_tiny_budget(workspace, monkeypat
     for t in threads:
         t.join()
     assert errors == []
-    assert C.stats()["total_mb"] <= 1
+    assert C.stats()["evictions"] > evictions
+    cached = [frame for path in paths if (frame := C.get(path)) is not None]
+    assert 0 < sum(frame.memory_usage(deep=True).sum() for frame in cached) <= 1024 * 1024
 
 
 def test_callers_cannot_change_the_cached_frame(workspace):
@@ -91,17 +95,21 @@ def test_callers_cannot_change_the_cached_frame(workspace):
     assert C.stats()["hits"] == hits + 1
 
 
-def test_a_frame_over_half_the_budget_is_returned_but_not_cached(workspace, monkeypatch):
+@pytest.mark.parametrize("shared", [True, False])
+def test_only_shared_servers_skip_frames_between_half_and_full_budget(workspace, monkeypatch, shared):
     monkeypatch.setattr(C, "MAX_CACHE_MB", 1)
-    monkeypatch.setattr(C, "SKIP_OVER_HALF", True)  # the shared server
+    if shared:
+        monkeypatch.setattr(C, "SKIP_OVER_HALF", True)
     small = write(workspace / "small.csv", rows=10)
-    big = write(workspace / "big.csv", rows=40000)
+    big = write(workspace / "big.csv", rows=40_000, label="1")
     C.load(small)
+    uncached = C.stats()["uncached"]
     df = C.load(big)
-    assert len(df) == 40000
-    stats = C.stats()
-    assert stats["uncached"] == 1 and stats["entries"] == 1, "the small frame was not evicted for the big one"
-    assert C.get(small) is not None and C.get(big) is None
+    assert len(df) == 40_000
+    assert 512 * 1024 < C._estimate_bytes(df) <= 1024 * 1024
+    assert C.get(small) is not None
+    assert (C.get(big) is None) == shared
+    assert C.stats()["uncached"] - uncached == (1 if shared else 0)
 
 
 def test_a_deleted_file_drops_its_entry(workspace):
@@ -134,15 +142,6 @@ def test_size_estimate_counts_string_columns(workspace):
     deep = int(df.memory_usage(deep=True).sum())
     estimate = C._estimate_bytes(df)
     assert 0.7 * deep <= estimate <= 1.3 * deep
-
-
-def test_a_single_conversation_server_caches_up_to_the_full_budget(workspace, monkeypatch):
-    monkeypatch.setattr(C, "MAX_CACHE_MB", 1)
-    assert C.SKIP_OVER_HALF is False  # api 2's per-conversation servers keep the old rule
-    path = write(workspace / "mid.csv", rows=12000)
-    df = C.load(path)
-    assert 0.5 * 1024 * 1024 < C._estimate_bytes(df) <= 1024 * 1024, "the frame is between half and the full budget"
-    assert C.get(path) is not None and C.stats()["entries"] == 1
 
 
 def test_arrow_strings_are_not_counted_twice():
