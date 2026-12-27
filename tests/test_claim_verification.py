@@ -1,5 +1,6 @@
 import pytest
 
+from tools.hygiene import query_data
 from tools.verification import verify_claims
 
 
@@ -30,3 +31,19 @@ def test_exact_uses_text_membership_or_numeric_tolerance(workspace):
     ], "samples.csv")
     assert [c["actual"] for c in result["verified"]] == [12, "ND", 9]
     assert [c["actual"] for c in result["failed"]] == [None, 1]
+
+
+def test_column_count_matches_describe_without_changing_total_rows(workspace):
+    (workspace / "samples.csv").write_text("id,Au\n1,1\n2,4\n3,\n4,2\n5,3\n")
+    count = query_data("samples.csv", "describe", columns=["Au"])["describe"]["Au"]["count"]
+    assert count == 4
+    claim = {"column": "Au", "operation": "count"}
+    result = verify_claims([
+        {**claim, "value": count},
+        {**claim, "value": 2, "rows": [1, 3]},
+        {**claim, "value": 0, "rows": [2, 2]},
+        {**claim, "value": 5},
+    ], "samples.csv")
+    assert result["total_rows"] == 5
+    assert [c["actual"] for c in result["verified"]] == [4, 2, 0]
+    assert [c["actual"] for c in result["failed"]] == [4]

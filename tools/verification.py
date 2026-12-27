@@ -23,6 +23,7 @@ def verify_claims(
             - "value": number, or text for an exact match in a string column
             - "column": str — column name in the dataset
             - "operation": "exact"|"mean"|"min"|"max"|"count"|"sum"|"median"|"std"
+              "count" counts nonmissing values in the selected column and row range.
             - "rows": optional [start, end] — 0-indexed row range (inclusive)
             - "tolerance": optional float — relative tolerance, default 0.01 (1%)
         path: Path to the source data file
@@ -95,9 +96,9 @@ def verify_claims(
                 raise ValueError("tolerance must be a finite, nonnegative number")
             if type(claimed_value) not in (str, int, float):
                 raise ValueError("value must be a number or text")
-            numeric_series = series.dropna()
+            non_null = series.dropna()
             if operation == "exact" and is_string_dtype(series.dtype):
-                if str(claimed_value) in numeric_series.values:
+                if str(claimed_value) in non_null.values:
                     verified.append({**claim, "actual": claimed_value, "match": True})
                 else:
                     failed.append({**claim, "actual": None, "reason": "value not found in column"})
@@ -107,16 +108,16 @@ def verify_claims(
             if not math.isfinite(claimed_float):
                 raise ValueError("value must be finite")
             if operation == "count":
-                actual = float(len(series))
+                actual = float(len(non_null))
             elif operation == "exact":
-                numeric_series = numeric_series.astype(float)
+                numeric_series = non_null.astype(float)
                 if len(numeric_series) == 0:
                     not_found.append({**claim, "reason": "no non-null values in range"})
                     continue
                 closest = numeric_series.iloc[(numeric_series - claimed_float).abs().argmin()]
                 actual = float(closest)
             else:
-                numeric_series = numeric_series.astype(float)
+                numeric_series = non_null.astype(float)
                 if len(numeric_series) == 0:
                     not_found.append({**claim, "reason": "no non-null numeric values in range"})
                     continue
