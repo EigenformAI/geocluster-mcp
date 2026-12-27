@@ -52,7 +52,7 @@ def read_tabular(path: str, **kwargs):
             df = df[kwargs["usecols"]]
         return df
     else:
-        raise ValueError(f"Unsupported format: {ext}. Use .csv, .xlsx, or .las")
+        raise ValueError(f"Unsupported format: {ext}. Use .csv, .xls, .xlsx, or .las")
 
 
 def validate_run_dir(raw: str, source: str = "GEOCLUSTER_RUN_DIR") -> str:
