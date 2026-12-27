@@ -47,6 +47,8 @@ def _resolve_columns(requested: List[str], actual_columns) -> tuple[list[str], l
             raise ValueError(f"Ambiguous column {col!r}. Specify an exact name from {candidates}.")
         else:
             not_found.append(col)
+    if len(set(matched)) != len(matched):
+        raise ValueError("Duplicate column selection. Specify each column only once.")
     return matched, not_found
 
 

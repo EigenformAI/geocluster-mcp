@@ -381,7 +381,9 @@ def detect_cleaning_issues(path: str, columns: list[str] = None) -> dict:
             "classification": _classify_column(col),
         }
 
-        if pd.api.types.is_string_dtype(df[col]):
+        if pd.api.types.is_bool_dtype(df[col]):
+            col_info["unique_count"] = int(df[col].nunique())
+        elif pd.api.types.is_string_dtype(df[col]):
             col_info["unique_count"] = int(df[col].nunique())
             col_info["detection_limit_count"] = _detect_dl_strings(df[col])
             comma_counts = _detect_comma_decimals(df[col])
@@ -484,6 +486,7 @@ def fix_decimals(
         }
         if ambiguous_columns:
             result["ambiguous_columns"] = ambiguous_columns
+            result["ambiguous_skipped"] = sum(ambiguous_columns.values())
             result["message"] += (
                 f". {len(ambiguous_columns)} column(s) have ambiguous values "
                 "(exactly 3 digits after comma — could be thousand separators). "
@@ -496,10 +499,10 @@ def fix_decimals(
         return {"error": f"Columns not found: {missing}"}
 
     total_converted = 0
-    total_ambiguous_skipped = 0
+    total_ambiguous_skipped = sum(n for col, n in ambiguous_columns.items() if col not in columns)
     columns_fixed = []
 
-    for col in columns:
+    for col in dict.fromkeys(columns):
         if not pd.api.types.is_string_dtype(df[col]):
             continue
 
@@ -586,6 +589,7 @@ def parse_detection_limits(
 
     counts_per_column = {}
 
+    columns = list(dict.fromkeys(columns))
     for col in columns:
         counts = {"below_detection": 0, "above_detection": 0, "special_to_nan": 0, "parse_error": 0}
 

@@ -39,6 +39,24 @@ def test_unsigned_normalized_difference(workspace):
         np.testing.assert_allclose(src.read(1), [[-1 / 3, 1 / 3]])
 
 
+def test_band_math_masks_only_missing_operands(workspace):
+    data = np.array(
+        [[[10000, 45000, 30000], [200, 65535, 24000]], [[30000, 30000, 50000], [200, 1200, 65535]]],
+        dtype="uint16",
+    )
+    write_raster(workspace / "survey.tif", data, nodata=65535)
+    result = features.band_math("survey.tif", "(b1-b2)/(b1+b2)")
+    with rasterio.open(result["output_path"]) as src:
+        values = src.read(1, masked=True)
+        np.testing.assert_array_equal(values.mask, [[False] * 3, [False, True, True]])
+        np.testing.assert_allclose(values.compressed(), [-0.5, 0.2, -0.25, 0])
+
+    result = features.band_math("survey.tif", "np.where(b1 > 200, 1, 0)")
+    with rasterio.open(result["output_path"]) as src:
+        values = src.read(1, masked=True)
+        np.testing.assert_array_equal(values.mask, [[False] * 3, [False, True, False]])
+
+
 @pytest.mark.parametrize("operation", [features.compute_gradient, features.texture_features])
 def test_single_plane_features_on_three_bands(workspace, operation):
     write_raster(workspace / "rgb.tif", np.arange(27, dtype="uint8").reshape(3, 3, 3))

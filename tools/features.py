@@ -6,7 +6,7 @@ import ast
 from .config import save_raster, save_csv, read_tabular, resolve_path
 
 
-def _validate_band_math_expr(expression: str, allowed_names: set[str]) -> None:
+def _validate_band_math_expr(expression: str, allowed_names: set[str]) -> ast.Expression:
     """Validate a band math expression using AST analysis.
 
     Raises ValueError if the expression contains unsafe operations.
@@ -76,6 +76,7 @@ def _validate_band_math_expr(expression: str, allowed_names: set[str]) -> None:
         if isinstance(node, ast.Tuple):
             continue
         raise ValueError(f"Unsafe AST node type: {type(node).__name__}")
+    return tree
 
 
 def select_bands(path: str, indices: list[int]):
@@ -103,39 +104,48 @@ def select_bands(path: str, indices: list[int]):
 
 
 def band_math(path: str, expression: str):
-    """Band math on raster. Use b1,b2.. e.g. '(b1-b2)/(b1+b2)'."""
+    """Band math on raster, e.g. '(b1-b2)/(b1+b2)'.
+    A pixel is NoData if it is missing in any band used in the expression."""
     try:
         import numpy as np
         import rasterio
 
         with rasterio.open(resolve_path(path)) as src:
             meta = src.meta.copy()
-            # Promote before arithmetic so integer differences and sums cannot wrap.
-            bands = {f"b{i}": src.read(i, out_dtype="float64") for i in src.indexes}
-
             # AST-validate expression before evaluation (X-2 invariant)
-            allowed_names = set(bands.keys()) | {"np"}
+            allowed_names = {f"b{i}" for i in src.indexes} | {"np"}
             try:
-                _validate_band_math_expr(expression, allowed_names)
+                tree = _validate_band_math_expr(expression, allowed_names)
             except ValueError as e:
                 return f"Error: Unsafe expression — {e}"
 
+            # Promote before arithmetic. Keep the combined mask even for functions
+            # like np.where that return a plain array without the input masks.
+            names = {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)}
+            bands = {}
+            missing = np.zeros(src.shape, dtype=bool)
+            for name in names - {"np"}:
+                band = src.read(int(name[1:]), masked=True, out_dtype="float64")
+                missing |= band.mask
+                bands[name] = band
+
             try:
                 result = eval(
-                    compile(ast.parse(expression, mode="eval"), "<band_math>", "eval"),
+                    compile(tree, "<band_math>", "eval"),
                     {"__builtins__": {}, "np": np, **bands},
                 )
             except Exception as math_err:
                 return f"Error in math expression: {str(math_err)}"
 
-            if isinstance(result, (int, float)):
-                result = np.full(src.shape, result, dtype=np.float32)
-
-            meta.update({"dtype": "float32", "count": 1})
+            result = np.ma.asarray(result, dtype=np.float32)
+            if result.ndim and result.shape != src.shape:
+                return "Error: Band math must produce one value per pixel."
+            result = np.where(missing, np.nan, result.filled(np.nan))
+            meta.update({"dtype": "float32", "count": 1, "nodata": np.nan})
 
             safe_expr = "".join(c for c in expression if c.isalnum())
             output_path = save_raster(
-                result.astype(np.float32), meta, path, f"math_{safe_expr}"
+                result, meta, path, f"math_{safe_expr}"
             )
 
             return {"output_path": output_path}

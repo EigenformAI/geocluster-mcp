@@ -26,7 +26,6 @@ from __future__ import annotations
 
 import ast
 import operator
-import unicodedata
 
 MAX_LENGTH = 2000
 _POW_LIMIT = 64  # exponent bound when both operands are plain numbers (9**9**9 would never finish)
@@ -120,8 +119,6 @@ def _prepare(expression: str):
     does (so 'a > 1 & b < 5' means (a > 1) and (b < 5), not Python's a > (1 & b) < 5).
     Returns (text, {placeholder: name}).
     """
-    # Python normalizes bare identifiers when parsing the expression.
-    normalized = unicodedata.normalize("NFKC", expression)
     placeholder_index = 0
     out, names, i, quote = [], {}, 0, None
     while i < len(expression):
@@ -144,7 +141,7 @@ def _prepare(expression: str):
             while True:
                 placeholder = f"_bt{placeholder_index}_"
                 placeholder_index += 1
-                if placeholder not in normalized:
+                if placeholder not in expression:
                     break
             names[placeholder] = expression[i + 1:end]
             out.append(placeholder)
@@ -159,9 +156,10 @@ def _prepare(expression: str):
 
 
 class _Evaluator:
-    def __init__(self, df, quoted: dict):
+    def __init__(self, df, quoted: dict, text: str):
         self.df = df
         self.quoted = quoted
+        self.text = text
 
     def visit(self, node):
         handler = getattr(self, f"_{type(node).__name__}", None)
@@ -173,7 +171,9 @@ class _Evaluator:
         return self.visit(node.body)
 
     def _Name(self, node):
-        name = self.quoted.get(node.id, node.id)
+        # Python normalizes identifiers (e.g. µ to μ), unlike assay headers.
+        spelling = ast.get_source_segment(self.text, node)
+        name = self.quoted.get(spelling, spelling)
         if name in self.df.columns:
             return self.df[name]
         shown = ", ".join(map(str, list(self.df.columns)[:40]))
@@ -297,13 +297,14 @@ def filter_rows(df, expression: str):
     if len(expression) > MAX_LENGTH:
         raise ExpressionError(f"the expression is longer than {MAX_LENGTH} characters")
     text, quoted = _prepare(expression)
+    text = text.strip()
     try:
-        tree = ast.parse(text.strip(), mode="eval")
+        tree = ast.parse(text, mode="eval")
     except SyntaxError as exc:
         hint = " (@variables are not supported)" if "@" in text else ""
         raise ExpressionError(f"not a valid expression: {exc.msg}{hint}") from None
     try:
-        mask = _Evaluator(df, quoted).visit(tree)
+        mask = _Evaluator(df, quoted, text).visit(tree)
     except ExpressionError:
         raise
     except Exception as exc:  # noqa: BLE001 - e.g. .str on a numeric column, comparing str to a number

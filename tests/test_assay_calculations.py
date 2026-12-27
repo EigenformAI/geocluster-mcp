@@ -25,6 +25,19 @@ def test_rare_missing_assay_is_reported(workspace):
     assert hygiene.check_missing("samples.csv")["columns_with_missing"] == {"Au": 0.01}
 
 
+def test_column_aliases_do_not_create_a_self_correlation(workspace):
+    (workspace / "samples.csv").write_text("Cu\n3\n9\n15\n")
+    error = hygiene.query_data("samples.csv", "correlations", ["cu", "Cu"])
+    assert "duplicate" in error.lower()
+
+
+def test_boolean_quality_flags_are_categorical(workspace):
+    (workspace / "samples.csv").write_text("Cu,QCPassed\n3,True\n9,True\n15,False\n")
+    issues = cleaning.detect_cleaning_issues("samples.csv")["columns"]
+    assert issues["QCPassed"]["unique_count"] == 2
+    assert issues["Cu"]["max"] == 15
+
+
 def test_uncached_dataset_can_still_be_queried(workspace, monkeypatch):
     # The cache keeps lifetime counters even after dropping entries.
     monkeypatch.setattr(dataframe_cache, "_stats", dataframe_cache._stats.copy())
@@ -59,6 +72,12 @@ def test_correlation_threshold_precedes_display_rounding(workspace):
 def test_filter_distinguishes_bare_and_quoted_columns(workspace):
     (workspace / "samples.csv").write_text("_bt0_,Au ppm,Cu ppm\n5,2,1\n1,2,3\n")
     result = hygiene.query_data("samples.csv", "filter_summary", expression="_bt0_ > `Au ppm` > `Cu ppm`")
+    assert result["matching_rows"] == 1
+
+
+def test_filter_distinguishes_micro_sign_and_greek_mu(workspace):
+    (workspace / "samples.csv").write_text("µg,μg\n9,1\n1,3\n")
+    result = hygiene.query_data("samples.csv", "filter_summary", expression="µg > μg")
     assert result["matching_rows"] == 1
 
 
@@ -109,11 +128,19 @@ def test_invalid_separators_do_not_claim_conversions(workspace):
     assert not (workspace / "results").exists()
 
 
-def test_malformed_limits_count_as_parse_errors_without_losing_valid_rows(workspace):
+def test_auto_decimal_counts_include_entirely_ambiguous_columns(workspace):
+    (workspace / "samples.csv").write_text('Au,Ag\n"1,2","3,456"\n"1,234","4,567"\n')
+    result = cleaning.fix_decimals("samples.csv")
+    assert result["ambiguous_skipped"] == 3
+    assert result["values_converted"] == 1
+
+
+@pytest.mark.parametrize("selection", [["Au"], ["Au", "Au"]])
+def test_malformed_limits_count_as_parse_errors_without_losing_valid_rows(workspace, selection):
     (workspace / "samples.csv").write_text("Au\n<.5\n<1.2.3\n>=1.\n<.\n")
     issues = cleaning.detect_cleaning_issues("samples.csv")["columns"]["Au"]
     assert issues["detection_limit_count"] == issues["non_numeric_count"] == 2
-    result = cleaning.parse_detection_limits("samples.csv", ["Au"])
+    result = cleaning.parse_detection_limits("samples.csv", selection)
     assert result["counts_per_column"]["Au"]["parse_error"] == 2
     np.testing.assert_allclose(pd.read_csv(result["output_path"]).Au, [0.25, np.nan, 1, np.nan])
 
