@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import sys
+from dataclasses import replace
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -290,7 +291,8 @@ def end_training_session(
             hypotheses.append(hypothesis)
         
         storage = TrainingDataStorage()
-        save_result = storage.save_session(session, hypotheses)
+        # Keep the live session retryable until storage succeeds.
+        save_result = storage.save_session(replace(session, finalized=True), hypotheses)
         result.update(save_result)
         result["status"] = "saved"
     

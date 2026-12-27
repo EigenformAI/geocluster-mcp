@@ -61,6 +61,7 @@ def test_save_preserves_grades_and_skips_manual_review(session, monkeypatch):
     assert (correct["specificity_score"], rejected["specificity_score"]) == (2, 3)
     assert correct["actual_value"] == rejected["actual_value"] == "2.0"
     log = json.loads(Path(saved["session_path"]).read_text())
+    assert log["finalized"] is True
     assert log["hypotheses_evaluated"] == log["evaluation_results"]["evaluated_hypotheses"]
     assert [h["is_correct"] for h in log["hypotheses_evaluated"]] == [True, None, False]
 
