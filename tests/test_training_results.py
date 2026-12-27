@@ -66,6 +66,26 @@ def test_save_preserves_grades_and_skips_manual_review(session, monkeypatch):
     assert [h["is_correct"] for h in log["hypotheses_evaluated"]] == [True, None, False]
 
 
+def test_failed_save_keeps_graded_session_open_for_retry(session, monkeypatch):
+    generate(monkeypatch, session, [{"text": "Two rows", "claim_type": "count", "expected_count": 2}])
+    training.evaluate_hypotheses(session)
+
+    def unavailable(*args):
+        raise OSError("Storage unavailable")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(training.TrainingDataStorage, "save_session", unavailable)
+        with pytest.raises(OSError, match="Storage unavailable"):
+            training.end_training_session(session)
+
+    active = training.get_session_manager().get_session(session)
+    assert not active.finalized
+    saved = training.end_training_session(session)
+    assert json.loads(Path(saved["correct_path"]).read_text())["completion"] == "Two rows"
+    assert json.loads(Path(saved["session_path"]).read_text())["finalized"] is True
+    assert training.get_session_manager().get_session(session) is None
+
+
 def test_source_grades_are_serializable_and_exhaustive(session, monkeypatch):
     existence = {"claim_type": "existence", "column_a": "Au"}
     generate(monkeypatch, session, [
@@ -125,6 +145,18 @@ def test_malformed_prediction_rejects_whole_response(session, monkeypatch, bad):
     ])
     assert "error" in result
     assert "error" in training.evaluate_hypotheses(session)
+
+
+def test_malformed_extra_prediction_cannot_replace_graded_set(session, monkeypatch):
+    generate(monkeypatch, session, [{"text": "Two rows", "claim_type": "count", "expected_count": 2}])
+    training.evaluate_hypotheses(session)
+    result = generate(monkeypatch, session, [
+        {"text": "One", "claim_type": "general"},
+        {"text": "Two", "claim_type": "correlation", "magnitude_range": [1]},
+    ], requested=1)
+    assert "error" in result
+    saved = training.end_training_session(session)
+    assert json.loads(Path(saved["correct_path"]).read_text())["completion"] == "Two rows"
 
 
 def test_numbered_fallback_remains_available():
