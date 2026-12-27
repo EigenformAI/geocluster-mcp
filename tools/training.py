@@ -8,26 +8,19 @@ evaluating them against actual results, and storing training data.
 from __future__ import annotations
 
 import os
-import json
-from typing import Optional
-
-from .config import resolve_path, WORKSPACE_ROOT
-
-# Import training module components
 import sys
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from training.session import TrainingSession, get_session_manager
+from training.session import get_session_manager
 from training.evaluator import (
     HypothesisEvaluator,
     StructuredHypothesis,
-    ClaimType,
     parse_hypothesis_response,
 )
-from training.storage import TrainingDataStorage
+from training.storage import TrainingDataStorage, average_specificity
 
 
-# Environment variables for LLM proxy
 TRAINING_LLM_PROXY_URL = os.environ.get(
     "TRAINING_LLM_PROXY_URL",
     os.environ.get("LLM_PROXY_URL", "")
@@ -99,7 +92,7 @@ def start_training_session(
     return {
         "status": "started",
         "session_id": session.session_id,
-        "message": f"Training session started. Tool calls will be recorded.",
+        "message": "Training session started. Tool calls will be recorded.",
         "question": question,
     }
 
@@ -145,7 +138,6 @@ def generate_hypotheses(
 Generate exactly {num_hypotheses} specific, testable hypotheses about what the results will show.
 Output as a JSON array."""
 
-    # Call LLM
     hypotheses_response = _call_llm(
         system_prompt=HYPOTHESIS_SYSTEM_PROMPT.format(count=num_hypotheses),
         user_prompt=user_prompt,
@@ -154,7 +146,6 @@ Output as a JSON array."""
     if "error" in hypotheses_response:
         return hypotheses_response
     
-    # Parse response into structured hypotheses
     response_text = hypotheses_response.get("content")
     if not isinstance(response_text, str):
         return {"error": "Expected a text response from the LLM"}
@@ -207,15 +198,12 @@ def evaluate_hypotheses(
     if not session.hypotheses:
         return {"error": "No hypotheses generated yet. Call generate_hypotheses first."}
     
-    # Get actual results from tool calls
     actual_results = session.get_final_result()
     if actual_results is None:
         return {"error": "No results to evaluate against"}
     
-    # Convert stored dicts back to StructuredHypothesis objects
     hypotheses = [StructuredHypothesis.from_dict(h) for h in session.hypotheses]
     
-    # Load source data if provided
     source_data = None
     warnings = {}
     if source_data_path is not None:
@@ -228,16 +216,13 @@ def evaluate_hypotheses(
                 "Check the source file and call evaluate_hypotheses again."
             )
     
-    # Evaluate
     evaluator = HypothesisEvaluator(tolerance=0.1)
     evaluated = evaluator.evaluate_batch(hypotheses, actual_results, source_data)
     
-    # Categorize results
     correct = [h for h in evaluated if h.is_correct is True]
     incorrect = [h for h in evaluated if h.is_correct is False]
     unevaluated = [h for h in evaluated if h.is_correct is None]
     
-    # Store evaluation results
     session.evaluation_results = {
         **warnings,
         "correct_count": len(correct),
@@ -257,14 +242,8 @@ def evaluate_hypotheses(
             "correct_count": len(correct),
             "incorrect_count": len(incorrect),
             "unevaluated_count": len(unevaluated),
-            "avg_specificity_correct": (
-                sum(h.specificity_score for h in correct) / len(correct)
-                if correct else 0
-            ),
-            "avg_specificity_incorrect": (
-                sum(h.specificity_score for h in incorrect) / len(incorrect)
-                if incorrect else 0
-            ),
+            "avg_specificity_correct": average_specificity(correct),
+            "avg_specificity_incorrect": average_specificity(incorrect),
         },
     }
 
@@ -310,13 +289,11 @@ def end_training_session(
             hypothesis.specificity_score = record["specificity_score"]
             hypotheses.append(hypothesis)
         
-        # Save to storage
         storage = TrainingDataStorage()
         save_result = storage.save_session(session, hypotheses)
         result.update(save_result)
         result["status"] = "saved"
     
-    # Mark session as finalized and remove from active tracking
     session.finalized = True
     manager.end_session(session_id)
     
@@ -385,19 +362,6 @@ def _call_llm(system_prompt: str, user_prompt: str) -> dict:
 
 
 def record_tool_call(tool: str, args: dict, result) -> bool:
-    """
-    Record a tool call to the active training session.
-    
-    This is called automatically by the MCP server middleware
-    when a training session is active.
-    
-    Args:
-        tool: Name of the tool called
-        args: Arguments passed to the tool
-        result: Result returned by the tool
-    
-    Returns:
-        True if recorded, False if no active session
-    """
+    """Return True if the call was recorded in an active, unfinalized session."""
     manager = get_session_manager()
     return manager.record_tool_call(tool, args, result)

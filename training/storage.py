@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import json
 import os
-import time
 from dataclasses import dataclass
 from typing import Optional, Iterator
 
@@ -46,6 +45,10 @@ class TrainingSample:
         return json.dumps(self.to_dict(), ensure_ascii=False)
 
 
+def average_specificity(items: list[StructuredHypothesis] | list[TrainingSample]) -> float:
+    return sum(item.specificity_score for item in items) / len(items) if items else 0
+
+
 class TrainingDataStorage:
     """
     Manages storage of training data.
@@ -71,7 +74,6 @@ class TrainingDataStorage:
         self._ensure_dirs()
     
     def _ensure_dirs(self) -> None:
-        """Create directory structure."""
         os.makedirs(self.base_dir, exist_ok=True)
         os.makedirs(os.path.join(self.base_dir, "correct"), exist_ok=True)
         os.makedirs(os.path.join(self.base_dir, "rejected"), exist_ok=True)
@@ -149,25 +151,15 @@ Provide a specific, testable prediction about the output. Be concrete - include 
         """
         correct_samples, rejected_samples = self.session_to_samples(session, hypotheses)
         
-        timestamp = int(time.time())
-        
-        # Save correct samples (for SFT)
-        correct_path = os.path.join(
-            self.base_dir, "correct", f"{session.session_id}.jsonl"
-        )
-        with open(correct_path, "w") as f:
-            for sample in correct_samples:
-                f.write(sample.to_jsonl() + "\n")
-        
-        # Save rejected samples (for reference)
-        rejected_path = os.path.join(
-            self.base_dir, "rejected", f"{session.session_id}.jsonl"
-        )
-        with open(rejected_path, "w") as f:
-            for sample in rejected_samples:
-                f.write(sample.to_jsonl() + "\n")
-        
-        # Save full session log
+        def write_samples(directory: str, samples: list[TrainingSample]) -> str:
+            path = os.path.join(self.base_dir, directory, f"{session.session_id}.jsonl")
+            with open(path, "w") as f:
+                for sample in samples:
+                    f.write(sample.to_jsonl() + "\n")
+            return path
+
+        correct_path = write_samples("correct", correct_samples)
+        rejected_path = write_samples("rejected", rejected_samples)
         session_path = os.path.join(
             self.base_dir, "sessions", f"{session.session_id}.json"
         )
@@ -184,15 +176,16 @@ Provide a specific, testable prediction about the output. Be concrete - include 
             "correct_path": correct_path,
             "rejected_path": rejected_path,
             "session_path": session_path,
-            "avg_specificity_correct": (
-                sum(s.specificity_score for s in correct_samples) / len(correct_samples)
-                if correct_samples else 0
-            ),
-            "avg_specificity_rejected": (
-                sum(s.specificity_score for s in rejected_samples) / len(rejected_samples)
-                if rejected_samples else 0
-            ),
+            "avg_specificity_correct": average_specificity(correct_samples),
+            "avg_specificity_rejected": average_specificity(rejected_samples),
         }
+
+    def _correct_lines(self) -> Iterator[str]:
+        correct_dir = os.path.join(self.base_dir, "correct")
+        for filename in sorted(os.listdir(correct_dir)):
+            if filename.endswith(".jsonl"):
+                with open(os.path.join(correct_dir, filename)) as f:
+                    yield from f
     
     def merge_correct_samples(self, output_path: str = None) -> str:
         """
@@ -204,15 +197,8 @@ Provide a specific, testable prediction about the output. Be concrete - include 
         if output_path is None:
             output_path = os.path.join(self.base_dir, "sft_training_data.jsonl")
         
-        correct_dir = os.path.join(self.base_dir, "correct")
-        
         with open(output_path, "w") as out:
-            for filename in sorted(os.listdir(correct_dir)):
-                if filename.endswith(".jsonl"):
-                    filepath = os.path.join(correct_dir, filename)
-                    with open(filepath) as f:
-                        for line in f:
-                            out.write(line)
+            out.writelines(self._correct_lines())
         
         return output_path
     
@@ -249,10 +235,5 @@ Provide a specific, testable prediction about the output. Be concrete - include 
         if not os.path.exists(correct_dir):
             return
         
-        for filename in sorted(os.listdir(correct_dir)):
-            if filename.endswith(".jsonl"):
-                filepath = os.path.join(correct_dir, filename)
-                with open(filepath) as f:
-                    for line in f:
-                        data = json.loads(line)
-                        yield TrainingSample(**data)
+        for line in self._correct_lines():
+            yield TrainingSample(**json.loads(line))

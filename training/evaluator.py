@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, Optional, Literal
 from enum import Enum
 
@@ -126,15 +126,13 @@ class HypothesisEvaluator:
         Returns:
             The hypothesis with is_correct, actual_value, and specificity_score filled
         """
-        # Compute specificity score first
         hypothesis.specificity_score = self._compute_specificity(hypothesis)
         
-        # Evaluate based on claim type
         evaluator = getattr(self, f"_evaluate_{hypothesis.claim_type.value}", None)
         if evaluator:
             hypothesis = evaluator(hypothesis, actual_results, source_data)
         else:
-            # Fallback: mark as needing manual review
+            # Comparisons need context, trends need ordering, and general claims need manual review.
             hypothesis.is_correct = None
         
         return hypothesis
@@ -156,13 +154,11 @@ class HypothesisEvaluator:
         """
         score = 0
         
-        # +1 for naming specific columns
         if h.column_a:
             score += 1
         if h.column_b:
             score += 1
         
-        # +1 for providing numeric range
         if h.magnitude_range or h.value_range or h.count_range:
             score += 1
             # +1 bonus for narrow range
@@ -188,12 +184,9 @@ class HypothesisEvaluator:
         results: dict,
         source_data: Optional[Any],
     ) -> StructuredHypothesis:
-        """Evaluate correlation claims."""
-        # Try to find correlation in results
         actual_corr = self._extract_correlation(results, h.column_a, h.column_b)
         
         if actual_corr is None and source_data is not None:
-            # Compute from source data
             try:
                 if h.column_a in source_data.columns and h.column_b in source_data.columns:
                     actual_corr = float(source_data[h.column_a].corr(source_data[h.column_b]))
@@ -207,7 +200,6 @@ class HypothesisEvaluator:
         
         h.actual_value = round(actual_corr, 4)
         
-        # Check direction
         direction_correct = True
         if h.direction:
             if h.direction == "positive" and actual_corr <= 0:
@@ -217,7 +209,6 @@ class HypothesisEvaluator:
             elif h.direction == "none" and abs(actual_corr) > 0.1:
                 direction_correct = False
         
-        # Check magnitude range
         magnitude_correct = True
         if h.magnitude_range:
             low, high = h.magnitude_range
@@ -233,20 +224,18 @@ class HypothesisEvaluator:
         results: dict,
         source_data: Optional[Any],
     ) -> StructuredHypothesis:
-        """Evaluate distribution claims (mean, median, percentiles)."""
+        """Check the column mean against the predicted range."""
         if not h.column_a:
             h.is_correct = None
             return h
         
         actual_value = None
         
-        # Try to extract from results
         if "describe" in results:
             desc = results["describe"]
             if h.column_a in desc:
                 actual_value = desc[h.column_a].get("mean")
         
-        # Fallback to source data
         if actual_value is None and source_data is not None:
             try:
                 if h.column_a in source_data.columns:
@@ -261,7 +250,6 @@ class HypothesisEvaluator:
         
         h.actual_value = round(actual_value, 4)
         
-        # Check if actual falls in expected range
         if h.value_range:
             low, high = h.value_range
             h.is_correct = low <= actual_value <= high
@@ -276,23 +264,14 @@ class HypothesisEvaluator:
         results: dict,
         source_data: Optional[Any],
     ) -> StructuredHypothesis:
-        """Evaluate clustering claims."""
         clusters = results.get("clusters", {})
         
         if not clusters:
             h.is_correct = None
             return h
         
-        # Check count claims
-        if h.count_range:
-            actual_count = len(clusters)
-            h.actual_value = actual_count
-            low, high = h.count_range
-            h.is_correct = low <= actual_count <= high
-        elif h.expected_count is not None:
-            actual_count = len(clusters)
-            h.actual_value = actual_count
-            h.is_correct = actual_count == h.expected_count
+        if h.count_range or h.expected_count is not None:
+            return self._grade_count(h, len(clusters))
         elif h.cluster_id is not None:
             # Check specific cluster size
             cluster_key = str(h.cluster_id)
@@ -316,8 +295,6 @@ class HypothesisEvaluator:
         results: dict,
         source_data: Optional[Any],
     ) -> StructuredHypothesis:
-        """Evaluate anomaly detection claims."""
-        # Look for anomaly count in results
         anomaly_count = None
         
         if "anomaly_count" in results:
@@ -342,22 +319,6 @@ class HypothesisEvaluator:
         
         return h
     
-    def _evaluate_comparison(
-        self,
-        h: StructuredHypothesis,
-        results: dict,
-        source_data: Optional[Any],
-    ) -> StructuredHypothesis:
-        """Evaluate comparison claims (A > B, A is largest, etc.)."""
-        if not h.column_a:
-            h.is_correct = None
-            return h
-        
-        # This requires context-specific logic
-        # For now, mark as needing review
-        h.is_correct = None
-        return h
-    
     def _evaluate_existence(
         self,
         h: StructuredHypothesis,
@@ -365,7 +326,6 @@ class HypothesisEvaluator:
         source_data: Optional[Any],
     ) -> StructuredHypothesis:
         """Evaluate existence claims (there are outliers, there is a pattern, etc.)."""
-        # Check for boolean indicators in results
         if h.threshold is not None and h.column_a and source_data is not None:
             try:
                 col = source_data[h.column_a]
@@ -384,10 +344,8 @@ class HypothesisEvaluator:
         results: dict,
         source_data: Optional[Any],
     ) -> StructuredHypothesis:
-        """Evaluate count claims."""
         actual_count = None
         
-        # Try various result keys
         for key in ["count", "total", "n", "matching_rows", "total_rows"]:
             if key in results:
                 actual_count = results[key]
@@ -397,6 +355,10 @@ class HypothesisEvaluator:
             h.is_correct = None
             return h
         
+        return self._grade_count(h, actual_count)
+
+    @staticmethod
+    def _grade_count(h: StructuredHypothesis, actual_count: int) -> StructuredHypothesis:
         h.actual_value = actual_count
         
         if h.count_range:
@@ -409,42 +371,18 @@ class HypothesisEvaluator:
         
         return h
     
-    def _evaluate_trend(
-        self,
-        h: StructuredHypothesis,
-        results: dict,
-        source_data: Optional[Any],
-    ) -> StructuredHypothesis:
-        """Evaluate trend claims (increasing, decreasing, etc.)."""
-        # Would need time series or ordered data
-        h.is_correct = None
-        return h
-    
-    def _evaluate_general(
-        self,
-        h: StructuredHypothesis,
-        results: dict,
-        source_data: Optional[Any],
-    ) -> StructuredHypothesis:
-        """Fallback for general claims - needs LLM-as-judge."""
-        h.is_correct = None
-        return h
-    
     def _extract_correlation(
         self,
         results: dict,
         col_a: Optional[str],
         col_b: Optional[str],
     ) -> Optional[float]:
-        """Extract correlation value from results dict."""
-        # Check for correlation pairs
         if "pairs" in results:
             for pair in results["pairs"]:
                 if (pair.get("col_a") == col_a and pair.get("col_b") == col_b) or \
                    (pair.get("col_a") == col_b and pair.get("col_b") == col_a):
                     return pair.get("r")
         
-        # Check for correlation matrix
         if "correlations" in results and col_a and col_b:
             corr_matrix = results["correlations"]
             if col_a in corr_matrix and col_b in corr_matrix[col_a]:
@@ -507,12 +445,11 @@ def parse_hypothesis_response(response_text: str) -> list[StructuredHypothesis]:
     # Fallback: parse numbered list
     lines = response_text.strip().split('\n')
     for line in lines:
-        # Match "1. ...", "1) ...", "- ...", etc.
+        # Match "1. ..." or "1) ...".
         match = re.match(r'^[\d\-\*\•]+[\.\)]\s*(.+)$', line.strip())
         if match:
             text = match.group(1).strip()
             if text:
-                # Create a general hypothesis from text
                 hypotheses.append(StructuredHypothesis(
                     text=text,
                     claim_type=ClaimType.GENERAL,
