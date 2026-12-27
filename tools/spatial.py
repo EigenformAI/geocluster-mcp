@@ -13,7 +13,8 @@ def reproject(
     y_col: str = None,
     source_crs: str = None,
 ):
-    """Reproject dataset to a new CRS. For CSV: provide x_col, y_col, source_crs."""
+    """Reproject vectors to GeoJSON, using source_crs if metadata is absent.
+    For CSV output, supply a CSV with x_col, y_col and source_crs."""
     try:
         import pandas as pd
         import geopandas as gpd
@@ -35,14 +36,17 @@ def reproject(
 
         else:
             gdf = gpd.read_file(resolve_path(path))
-            if source_crs:
-                gdf.to_crs(source_crs, inplace=True)
+            if gdf.crs is None:
+                if not source_crs:
+                    return "Error: Input vector has no CRS. Please provide 'source_crs'."
+                gdf.set_crs(source_crs, inplace=True)
 
         gdf_transformed = gdf.to_crs(target_crs)
 
         output_dir = get_output_dir(path)
         filename = os.path.basename(path)
-        name, ext = os.path.splitext(filename)
+        name = os.path.splitext(filename)[0]
+        ext = ".csv" if path.endswith(".csv") else ".geojson"
 
         safe_target = target_crs.replace(":", "-").replace(" ", "")
         output_path = os.path.join(output_dir, f"{name}_{safe_target}{ext}")
@@ -163,9 +167,9 @@ def align_grids(source_path: str, reference_path: str):
             dst_transform = ref.transform
             dst_width = ref.width
             dst_height = ref.height
-            dst_profile = ref.profile.copy()
 
         with rasterio.open(resolve_path(source_path)) as src:
+            dst_profile = src.meta.copy()
             dst_profile.update(
                 {
                     "crs": dst_crs,

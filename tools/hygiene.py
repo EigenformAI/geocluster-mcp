@@ -148,7 +148,8 @@ def check_missing(path: str):
 
 
 def inspect_raster(path: str, verbose: bool = False):
-    """Inspect raster (GeoTIFF). Set verbose=true for bounds, transform, and band stats."""
+    """Inspect a raster. Verbose mode adds bounds, transform and band_statistics
+    in band order (null statistics for empty bands). statistics describes band 1."""
     try:
         import rasterio
         import numpy as np
@@ -163,24 +164,23 @@ def inspect_raster(path: str, verbose: bool = False):
             }
             if verbose:
                 info["transform"] = [x for x in src.transform]
-                info["nodata"] = src.nodata
+                info["nodata"] = _sanitize_for_json(src.nodata)
                 info["bounds"] = {
                     "left": src.bounds.left,
                     "bottom": src.bounds.bottom,
                     "right": src.bounds.right,
                     "top": src.bounds.top,
                 }
-                band1 = src.read(1)
-                if src.nodata is not None:
-                    data = band1[band1 != src.nodata]
-                else:
-                    data = band1
-                info["statistics"] = {
-                    "min": float(np.min(data)),
-                    "max": float(np.max(data)),
-                    "mean": round(float(np.mean(data)), 2),
-                    "std": round(float(np.std(data)), 2),
-                }
+                info["band_statistics"] = []
+                for index in src.indexes:
+                    data = np.ma.masked_invalid(src.read(index, masked=True), copy=False).compressed()
+                    info["band_statistics"].append({
+                        "min": float(data.min()) if data.size else None,
+                        "max": float(data.max()) if data.size else None,
+                        "mean": _safe_float(data.mean(dtype=np.float64), 2) if data.size else None,
+                        "std": _safe_float(data.std(dtype=np.float64), 2) if data.size else None,
+                    })
+                info["statistics"] = info["band_statistics"][0]
             return info
     except Exception as e:
         return f"Error reading raster: {str(e)}"

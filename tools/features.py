@@ -111,7 +111,8 @@ def band_math(path: str, expression: str):
 
         with rasterio.open(resolve_path(path)) as src:
             meta = src.meta.copy()
-            bands = {f"b{i}": src.read(i) for i in range(1, src.count + 1)}
+            # Promote before arithmetic so integer differences and sums cannot wrap.
+            bands = {f"b{i}": src.read(i, out_dtype="float64") for i in src.indexes}
 
             # AST-validate expression before evaluation (X-2 invariant)
             allowed_names = set(bands.keys()) | {"np"}
@@ -160,7 +161,7 @@ def compute_gradient(path: str, method: str = "sobel"):
             else:
                 return "Error: Only 'sobel' method is supported currently."
 
-            meta.update({"dtype": "float32"})
+            meta.update({"dtype": "float32", "count": 1})
 
             output_path = save_raster(edges.astype(np.float32), meta, path, "gradient")
 
@@ -197,7 +198,7 @@ def texture_features(path: str, method: str = "entropy"):
             else:
                 return "Error: Only 'entropy' method supported currently."
 
-            meta.update({"dtype": "float32"})
+            meta.update({"dtype": "float32", "count": 1})
             output_path = save_raster(
                 result.astype(np.float32), meta, path, f"texture_{method}"
             )
