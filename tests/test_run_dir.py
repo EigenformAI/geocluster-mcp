@@ -1,8 +1,8 @@
 """Per-conversation output folder (design invariant X-7).
 
 Shared HTTP requires run_dir per call. SSE and imported tools can use GEOCLUSTER_RUN_DIR
-as a default. Only when neither applies does get_output_dir always choose results/
-beside the input.
+as a default. Without either, get_output_dir uses results/ beside a file or
+inside a workspace directory.
 """
 
 from __future__ import annotations
@@ -31,6 +31,31 @@ def test_unset_keeps_outputs_next_to_input(workspace, monkeypatch):
     (workspace / "data" / "a.csv").write_text("x\n1\n")
     assert cfg.get_output_dir("data/a.csv") == str((workspace / "data" / "results").resolve())
     assert cfg.default_results_dir() == str((workspace / "results").resolve())
+
+
+@pytest.mark.parametrize("folder", [".", "survey"])
+def test_provenance_reads_results_inside_the_given_directory(workspace, monkeypatch, folder):
+    monkeypatch.setattr(cfg, "RUN_DIR", None)
+    directory = workspace / folder
+    results = directory / "results"
+    results.mkdir(parents=True)
+    (results / "survey.csv").write_text("x\n1\n")
+
+    summary = P.summarize_provenance(workspace_path=str(directory))
+
+    assert [item["filename"] for item in summary["inventory"]] == ["survey.csv"]
+    assert (results / "provenance_log.json").is_file()
+    assert not (directory.parent / "results").exists()
+    assert cfg.get_output_dir(str(results)) == str(results)
+
+
+def test_directory_inputs_respect_the_active_run(run_dir, workspace):
+    scratch = run_dir / "scratch"
+    scratch.mkdir()
+    assert cfg.get_output_dir(str(workspace)) == str(run_dir / "results")
+    assert cfg.get_output_dir(str(scratch)) == str(scratch / "results")
+    assert cfg.get_output_dir(str(scratch / "results")) == str(scratch / "results")
+    assert not (workspace / "results").exists()
 
 
 def test_run_dir_routes_outside_inputs_to_run_results(run_dir, workspace):

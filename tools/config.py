@@ -124,38 +124,36 @@ def _contained(output_dir: str) -> str:
     return output_dir
 
 
-def default_results_dir() -> str:
-    """results/ under output_root(). Used when a tool has no input file to put results next to."""
-    output_dir = os.path.join(output_root(), "results")
+def _ensure_output_dir(output_dir: str) -> str:
+    _contained(output_dir)
     os.makedirs(output_dir, exist_ok=True)
     return _contained(output_dir)
+
+
+def default_results_dir() -> str:
+    """results/ under output_root(). Used when a tool has no input file to put results next to."""
+    return _ensure_output_dir(os.path.join(output_root(), "results"))
 
 
 def get_output_dir(input_path: str) -> str:
     """
     Get the output directory for results derived from ``input_path``.
 
-    Without a run folder, use results/ beside the input.
-    With a run folder, route outside inputs to <run>/results/. For inputs inside the run,
-    append results/ to the input directory unless it is already named results.
-
-    Args:
-        input_path: Path to the input file being processed
-
-    Returns:
-        Absolute path to the results directory
+    Use results/ inside a directory or beside a file. Reuse an explicit results/
+    directory. A run redirects outside inputs to <run>/results/ and keeps files
+    already in a results/ directory there.
     """
     resolved_path = resolve_path(input_path)
-    input_dir = os.path.dirname(os.path.abspath(resolved_path))
+    if resolved_path == output_root():
+        return default_results_dir()
+    is_dir = os.path.isdir(resolved_path)
+    input_dir = resolved_path if is_dir else os.path.dirname(resolved_path)
     run_dir = current_run_dir()
     if run_dir and not (input_dir == run_dir or input_dir.startswith(run_dir + os.sep)):
         return default_results_dir()
-    if run_dir and os.path.basename(input_dir) == "results":
-        output_dir = input_dir
-    else:
-        output_dir = os.path.join(input_dir, "results")
-    os.makedirs(output_dir, exist_ok=True)
-    return _contained(output_dir)
+    if (run_dir or is_dir) and os.path.basename(input_dir) == "results":
+        return _ensure_output_dir(input_dir)
+    return _ensure_output_dir(os.path.join(input_dir, "results"))
 
 
 # Path separators and control characters: a suffix built from a column name or a method argument must not add a folder.

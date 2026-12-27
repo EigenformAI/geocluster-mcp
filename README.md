@@ -74,7 +74,7 @@ The default catalog contains 64 tools, grouped below. File arguments use workspa
 
 ### Provenance, export & verification
 
-- `summarize_provenance(workspace_path)`: list every artifact in `results/` with metadata.
+- `summarize_provenance(workspace_path)`: list artifacts and write `provenance_log.json` in `results/` under the active run or, without a run, the workspace root. Pass a directory to select its `results/` folder. During a run, paths outside that run still use the run's `results/` folder.
 - `export_artifact(path, format, ...)`: bundle results as `zip`, `xlsx`, or `geojson`.
 - `verify_claims(claims, path)`: check numeric claims against the source data.
 
