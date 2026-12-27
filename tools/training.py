@@ -43,7 +43,7 @@ HYPOTHESIS_SYSTEM_PROMPT = """You are a geological data analyst generating testa
 
 Given a user's question and the code/operations that will be executed, predict what the results will show.
 
-You must output EXACTLY 10 hypotheses as a JSON array. Each hypothesis must be a JSON object with these fields:
+You must output EXACTLY {count} hypotheses as a JSON array. Each hypothesis must be a JSON object with these fields:
 - "text": A clear, specific prediction (string)
 - "claim_type": One of: "correlation", "distribution", "cluster", "anomaly", "comparison", "existence", "count", "trend", "general"
 - "column_a": Primary column name if applicable (string or null)
@@ -58,7 +58,7 @@ Be SPECIFIC. Vague predictions score lower. Include concrete numbers, ranges, an
 
 Example output:
 [
-  {
+  {{
     "text": "The Au/Cu correlation is moderate positive (0.4-0.6), consistent with porphyry-style co-precipitation",
     "claim_type": "correlation",
     "column_a": "Au_ppm",
@@ -68,7 +68,7 @@ Example output:
     "value_range": null,
     "count_range": null,
     "reasoning": "Gold and copper commonly co-precipitate in porphyry systems due to similar fluid chemistry"
-  }
+  }}
 ]"""
 
 
@@ -130,7 +130,9 @@ def generate_hypotheses(
     if not session.tool_calls:
         return {"error": "No tool calls recorded yet. Run analysis first."}
     
-    # Build the prompt (code without results)
+    if num_hypotheses < 1:
+        return {"error": "num_hypotheses must be positive"}
+
     code_context = session.get_code_context(include_results=False)
     
     user_prompt = f"""**Question:** {session.question}
@@ -145,7 +147,7 @@ Output as a JSON array."""
 
     # Call LLM
     hypotheses_response = _call_llm(
-        system_prompt=HYPOTHESIS_SYSTEM_PROMPT,
+        system_prompt=HYPOTHESIS_SYSTEM_PROMPT.format(count=num_hypotheses),
         user_prompt=user_prompt,
     )
     
@@ -153,7 +155,9 @@ Output as a JSON array."""
         return hypotheses_response
     
     # Parse response into structured hypotheses
-    response_text = hypotheses_response.get("content", "")
+    response_text = hypotheses_response.get("content")
+    if not isinstance(response_text, str):
+        return {"error": "Expected a text response from the LLM"}
     hypotheses = parse_hypothesis_response(response_text)
     
     if not hypotheses:
@@ -162,8 +166,11 @@ Output as a JSON array."""
             "raw_response": response_text[:1000],
         }
     
-    # Store hypotheses in session
+    if len(hypotheses) != num_hypotheses:
+        return {"error": f"Expected {num_hypotheses} hypotheses, received {len(hypotheses)}"}
+
     session.hypotheses = [h.to_dict() for h in hypotheses]
+    session.evaluation_results = None
     
     return {
         "status": "success",
@@ -188,7 +195,8 @@ def evaluate_hypotheses(
         source_data_path: Optional path to source data for additional checks
     
     Returns:
-        Evaluation results with correct/incorrect hypotheses
+        Evaluation results and a warning if source loading failed and only
+        captured tool results could be used.
     """
     manager = get_session_manager()
     session = manager.get_session(session_id)
@@ -209,12 +217,16 @@ def evaluate_hypotheses(
     
     # Load source data if provided
     source_data = None
-    if source_data_path:
+    warnings = {}
+    if source_data_path is not None:
         try:
             from .dataframe_cache import load
             source_data = load(source_data_path)
         except Exception as e:
-            pass  # Continue without source data
+            warnings["warning"] = (
+                f"Could not load {source_data_path}: {e}. Graded using tool results only. "
+                "Check the source file and call evaluate_hypotheses again."
+            )
     
     # Evaluate
     evaluator = HypothesisEvaluator(tolerance=0.1)
@@ -227,6 +239,7 @@ def evaluate_hypotheses(
     
     # Store evaluation results
     session.evaluation_results = {
+        **warnings,
         "correct_count": len(correct),
         "incorrect_count": len(incorrect),
         "unevaluated_count": len(unevaluated),
@@ -234,6 +247,7 @@ def evaluate_hypotheses(
     }
     
     return {
+        **warnings,
         "status": "success",
         "session_id": session_id,
         "correct": [h.to_dict() for h in correct],
@@ -287,9 +301,14 @@ def end_training_session(
     }
     
     if save:
-        # Get evaluated hypotheses
-        evaluated_dicts = session.evaluation_results.get("evaluated_hypotheses", [])
-        hypotheses = [StructuredHypothesis.from_dict(h) for h in evaluated_dicts]
+        # Only the evaluator's records can supply labels, never model predictions.
+        hypotheses = []
+        for record in session.evaluation_results["evaluated_hypotheses"]:
+            hypothesis = StructuredHypothesis.from_dict(record)
+            hypothesis.is_correct = record["is_correct"]
+            hypothesis.actual_value = record["actual_value"]
+            hypothesis.specificity_score = record["specificity_score"]
+            hypotheses.append(hypothesis)
         
         # Save to storage
         storage = TrainingDataStorage()

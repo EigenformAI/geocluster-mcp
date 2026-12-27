@@ -200,7 +200,8 @@ class HypothesisEvaluator:
             except Exception:
                 pass
         
-        if actual_corr is None:
+        if actual_corr is None or not math.isfinite(actual_corr):
+            h.actual_value = None
             h.is_correct = None
             return h
         
@@ -253,7 +254,8 @@ class HypothesisEvaluator:
             except Exception:
                 pass
         
-        if actual_value is None:
+        if actual_value is None or not math.isfinite(actual_value):
+            h.actual_value = None
             h.is_correct = None
             return h
         
@@ -334,7 +336,7 @@ class HypothesisEvaluator:
             h.is_correct = low <= anomaly_count <= high
         elif h.expected_count is not None:
             # Allow some tolerance for exact count
-            h.is_correct = abs(anomaly_count - h.expected_count) <= max(1, h.expected_count * 0.1)
+            h.is_correct = abs(anomaly_count - h.expected_count) <= max(1, h.expected_count * self.tolerance)
         else:
             h.is_correct = None
         
@@ -367,9 +369,8 @@ class HypothesisEvaluator:
         if h.threshold is not None and h.column_a and source_data is not None:
             try:
                 col = source_data[h.column_a]
-                exists = (col > h.threshold).any()
                 h.actual_value = int((col > h.threshold).sum())
-                h.is_correct = exists
+                h.is_correct = h.actual_value > 0
             except Exception:
                 h.is_correct = None
         else:
@@ -452,6 +453,34 @@ class HypothesisEvaluator:
         return None
 
 
+def _parse_prediction(item: dict) -> StructuredHypothesis:
+    """Validate model fields before tuple conversion or scoring."""
+    if not isinstance(item, dict) or not isinstance(item.get("text"), str) or not item["text"].strip():
+        raise ValueError("Missing prediction text")
+    for key in ("column_a", "column_b", "reasoning"):
+        if item.get(key) is not None and not isinstance(item[key], str):
+            raise ValueError(f"Invalid {key}")
+    if item.get("direction") not in (None, "positive", "negative", "none"):
+        raise ValueError("Invalid direction")
+
+    def valid_number(value, integer=False):
+        types = (int,) if integer else (int, float)
+        return type(value) in types and math.isfinite(value)
+
+    for key in ("threshold", "expected_count", "cluster_id"):
+        if item.get(key) is not None and not valid_number(item[key], integer=key != "threshold"):
+            raise ValueError(f"Invalid {key}")
+    for key in ("magnitude_range", "value_range", "count_range"):
+        pair = item.get(key)
+        if pair is None:
+            continue
+        if (not isinstance(pair, list) or len(pair) != 2
+                or not all(valid_number(n, integer=key == "count_range") for n in pair)
+                or pair[0] > pair[1]):
+            raise ValueError(f"Invalid {key}")
+    return StructuredHypothesis.from_dict(item)
+
+
 def parse_hypothesis_response(response_text: str) -> list[StructuredHypothesis]:
     """
     Parse LLM response into structured hypotheses.
@@ -462,19 +491,18 @@ def parse_hypothesis_response(response_text: str) -> list[StructuredHypothesis]:
     
     hypotheses = []
     
-    # Try JSON parse first
-    try:
-        # Look for JSON array in response
-        json_match = re.search(r'\[[\s\S]*\]', response_text)
-        if json_match:
+    json_match = re.search(r'\[[\s\S]*\]', response_text)
+    if json_match:
+        try:
             data = json.loads(json_match.group())
-            for item in data:
-                if isinstance(item, dict):
-                    hypotheses.append(StructuredHypothesis.from_dict(item))
-            if hypotheses:
-                return hypotheses
-    except json.JSONDecodeError:
-        pass
+        except ValueError:
+            data = []
+        # A numbered prediction can itself contain a numeric interval like [1, 2].
+        if any(isinstance(item, dict) for item in data):
+            try:
+                return [_parse_prediction(item) for item in data]
+            except (ValueError, TypeError, OverflowError):
+                return []
     
     # Fallback: parse numbered list
     lines = response_text.strip().split('\n')
