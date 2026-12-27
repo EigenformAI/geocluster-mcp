@@ -23,7 +23,6 @@ from __future__ import annotations
 
 import asyncio
 import functools
-import inspect
 import logging
 import os
 import sys
@@ -155,9 +154,6 @@ def _limiters(run_dir):
 
 def threaded(fn):
     """Register a sync tool through this: in shared mode it runs in a worker thread, otherwise inline as before."""
-    if inspect.iscoroutinefunction(fn):
-        return fn
-
     def counted(*args, **kwargs):
         global _running
         with _running_lock:

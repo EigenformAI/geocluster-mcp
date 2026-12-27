@@ -11,7 +11,6 @@ const job = { job_id: "job-original", principal: "owner", session_id: "owner-ses
 const observation = (id, operation, state, result = null) => ({ intentId: id, operation, state, binding, payloadDigest: "digest", principal: "owner", sessionId: "owner-session", attribution: { kind: "agent", rootConversationId: "ses_root", actingSessionId: "ses_child" }, result, control: "available", observedAt: 1, freshness: "current" })
 let firstIntent
 const owner = { async json(method, route, body) {
-	if (route === "/science/capabilities") return envelope({ available: true, operations: ["session"], executionProfile: "development" })
 	if (route === "/science/call") {
 		if (body.operation === "apply") { firstIntent = body.intentId; return envelope(observation(firstIntent, "apply", "unknown"), firstIntent) }
 		if (body.operation === "poll_job") return envelope({ freshness: "unavailable" }, firstIntent, { code: "session.original-unavailable", message: "The original execution session expired." })

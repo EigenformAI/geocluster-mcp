@@ -36,10 +36,10 @@ def test_concurrent_misses_on_one_file_share_one_read(workspace, monkeypatch):
     reads = []
     real = C.read_tabular
 
-    def slow(p, **kw):
+    def slow(p):
         reads.append(p)
         time.sleep(0.3)
-        return real(p, **kw)
+        return real(p)
 
     monkeypatch.setattr(C, "read_tabular", slow)
     frames = [None] * 6

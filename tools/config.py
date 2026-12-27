@@ -31,26 +31,20 @@ def resolve_path(path: str) -> str:
     return resolved
 
 
-def read_tabular(path: str, **kwargs):
+def read_tabular(path: str):
     """Read CSV, Excel, or LAS file into DataFrame. Relative paths are workspace paths (X-1)."""
     import pandas as pd
 
     path = resolve_path(path)  # was read as given: relative to the server's cwd, and unchecked
     ext = os.path.splitext(path)[1].lower()
     if ext == ".csv":
-        return pd.read_csv(path, **kwargs)
+        return pd.read_csv(path)
     elif ext in (".xls", ".xlsx"):
-        return pd.read_excel(path, **kwargs)
+        return pd.read_excel(path)
     elif ext == ".las":
         import lasio
 
-        las = lasio.read(path)
-        df = las.df().reset_index()
-        if "nrows" in kwargs:
-            df = df.head(kwargs["nrows"])
-        if "usecols" in kwargs:
-            df = df[kwargs["usecols"]]
-        return df
+        return lasio.read(path).df().reset_index()
     else:
         raise ValueError(f"Unsupported format: {ext}. Use .csv, .xls, .xlsx, or .las")
 
@@ -268,8 +262,3 @@ def save_plot(input_path: str, suffix: str) -> str:
         plt.savefig(tmp, bbox_inches="tight", dpi=150)
     plt.close()
     return output_path
-
-
-def save_file(input_path: str, suffix: str, ext: str = None) -> str:
-    """Get output path for any file type."""
-    return _output_path(input_path, suffix, ext)

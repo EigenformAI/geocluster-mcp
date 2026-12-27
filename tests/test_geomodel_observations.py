@@ -7,27 +7,13 @@ from pathlib import Path
 
 import httpx
 import pytest
-from fastmcp import Client, FastMCP
+from fastmcp import Client
 from jsonschema import Draft7Validator
 
-from tools import config, geomodel, runctx
+from tools import geomodel
 
 BINDING = {"projectId": "p", "scientificProjectId": "s", "bindingEpoch": "e"}
 JOB = {"job_id": "job-original", "principal": "owner", "session_id": "owner-session", "request_digest": "digest", "status": "queued", "submitted_at": "now"}
-
-
-@pytest.fixture
-def science(tmp_path, monkeypatch):
-    monkeypatch.setattr(config, "WORKSPACE_ROOT", str(tmp_path))
-    monkeypatch.setattr(runctx, "SHARED", True)
-    token = tmp_path / "control"
-    token.write_text("private-control")
-    monkeypatch.setenv("SCIENTIFIC_RUNTIME_URL", "http://127.0.0.1:3001/internal/science")
-    monkeypatch.setenv("SCIENTIFIC_RUNTIME_TOKEN_FILE", str(token))
-    server = FastMCP("science")
-    server.add_middleware(runctx.RunDirMiddleware())
-    geomodel.register_tools(server)
-    return server
 
 
 def scope(args):
