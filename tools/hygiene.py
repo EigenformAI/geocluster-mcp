@@ -30,14 +30,21 @@ def _sanitize_for_json(obj):
 
 
 def _resolve_columns(requested: List[str], actual_columns) -> tuple[list[str], list[str]]:
-    """Match requested column names case-insensitively. Returns (matched, not_found)."""
-    lookup = {c.lower(): c for c in actual_columns}
+    """Prefer exact names; allow a case-insensitive match only if unique."""
+    lookup = {}
+    for name in actual_columns:
+        if isinstance(name, str):
+            lookup.setdefault(name.casefold(), []).append(name)
     matched = []
     not_found = []
     for col in requested:
-        real = lookup.get(col.lower())
-        if real:
-            matched.append(real)
+        candidates = lookup.get(col.casefold(), [])
+        if col in candidates:
+            matched.append(col)
+        elif len(candidates) == 1:
+            matched.append(candidates[0])
+        elif candidates:
+            raise ValueError(f"Ambiguous column {col!r}. Specify an exact name from {candidates}.")
         else:
             not_found.append(col)
     return matched, not_found
@@ -67,7 +74,7 @@ def list_files(directory: str = "."):
 
 def inspect_dataset(path: str):
     """Load dataset into memory and return structural summary.
-    The dataset remains cached for subsequent query_data calls."""
+    Subsequent queries can reuse the dataset if it is cached."""
     try:
         import pandas as pd
 
@@ -87,7 +94,7 @@ def inspect_dataset(path: str):
         return {
             "shape": {"rows": len(df), "columns": len(df.columns)},
             "columns": col_info,
-            "status": "cached — use query_data for detailed analysis"
+            "status": "loaded — use query_data for detailed analysis"
         }
     except Exception as e:
         return f"Error: {str(e)}"
@@ -138,11 +145,12 @@ def check_missing(path: str):
     """Report columns with missing values (skips complete columns)."""
     try:
         df = dataframe_cache.load(path)
-        missing_pct = ((df.isnull().sum() / len(df)) * 100).round(1)
-        has_missing = missing_pct[missing_pct > 0]
+        counts = df.isnull().sum()
+        has_missing = counts[counts > 0]
         if has_missing.empty:
             return {"status": "no_missing", "total_columns": len(df.columns)}
-        return {"columns_with_missing": has_missing.to_dict(), "total_columns": len(df.columns)}
+        percentages = has_missing / len(df) * 100
+        return {"columns_with_missing": percentages.to_dict(), "total_columns": len(df.columns)}
     except Exception as e:
         return f"Error: {str(e)}"
 
@@ -249,7 +257,7 @@ def profile_geochem(
 
 def query_data(path: str, operation: str, columns: List[str] = None,
                n: int = 5, threshold: float = 0.7, expression: str = None):
-    """Query a cached dataset. Call inspect_dataset first to load.
+    """Query a dataset, loading it if it is not already cached.
 
     Operations:
     - describe: Pandas describe() for specified columns (or all numeric)
@@ -279,10 +287,13 @@ def query_data(path: str, operation: str, columns: List[str] = None,
 
         if operation == "describe":
             subset = df[resolved_cols] if resolved_cols else df.select_dtypes(include="number")
-            desc = subset.describe()
+            desc = subset.describe(include="all")
             result = {}
             for col in desc.columns:
-                result[col] = {k: _safe_float(v) for k, v in desc[col].items()}
+                result[col] = {
+                    k: _safe_float(v) if pd.api.types.is_number(v) else v
+                    for k, v in desc[col].items()
+                }
             return {"describe": result}
 
         elif operation == "correlations":
@@ -293,14 +304,12 @@ def query_data(path: str, operation: str, columns: List[str] = None,
             pairs = []
             for i in range(len(corr.columns)):
                 for j in range(i + 1, len(corr.columns)):
-                    r = _safe_float(corr.iloc[i, j])
-                    if r is None:
-                        continue
-                    if abs(r) >= threshold:
+                    r = corr.iloc[i, j]
+                    if math.isfinite(r) and abs(r) > threshold:
                         pairs.append({
                             "col_a": corr.columns[i],
                             "col_b": corr.columns[j],
-                            "r": r
+                            "r": _safe_float(r)
                         })
             pairs.sort(key=lambda p: abs(p["r"]), reverse=True)
             return {"threshold": threshold, "pairs": pairs, "total_pairs": len(pairs)}

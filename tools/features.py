@@ -260,7 +260,8 @@ def aggregate(
     x_col: str = "Easting",
     y_col: str = "Northing",
 ):
-    """Aggregate by grid ('grid:50') or column ('col:RockType'). statistic: mean/median/max/min/sum/count."""
+    """Aggregate by grid ('grid:50') or column ('col:RockType'). statistic: mean/median/max/min/sum/count.
+    Count measures non-null values of the first numeric column excluding coordinates and group keys."""
     try:
         import numpy as np
 
@@ -269,7 +270,7 @@ def aggregate(
         if spatial_op.startswith("grid:"):
             try:
                 resolution = float(spatial_op.split(":")[1])
-            except:
+            except ValueError:
                 return "Error: Invalid grid format. Use 'grid:50' (number)."
 
             if x_col not in df.columns or y_col not in df.columns:
@@ -301,9 +302,13 @@ def aggregate(
             df_agg = df.groupby(group_cols)[numeric_cols].median().reset_index()
         elif statistic == "max":
             df_agg = df.groupby(group_cols)[numeric_cols].max().reset_index()
+        elif statistic == "min":
+            df_agg = df.groupby(group_cols)[numeric_cols].min().reset_index()
         elif statistic == "sum":
             df_agg = df.groupby(group_cols)[numeric_cols].sum().reset_index()
         elif statistic == "count":
+            if not numeric_cols:
+                return "Error: Count requires a numeric column other than coordinates and group keys."
             df_agg = (
                 df.groupby(group_cols)[numeric_cols[0]]
                 .count()
@@ -311,7 +316,7 @@ def aggregate(
                 .rename(columns={numeric_cols[0]: "count"})
             )
         else:
-            return "Error: Statistic not supported. Use mean/median/max/sum."
+            return "Error: Statistic not supported. Use mean/median/max/min/sum/count."
 
         safe_op = spatial_op.replace(":", "_")
         output_path = save_csv(df_agg, path, f"agg_{safe_op}_{statistic}")

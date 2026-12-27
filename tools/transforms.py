@@ -9,6 +9,9 @@ def log_transform(path: str, columns: list[str], base: str = "e"):
     try:
         import numpy as np
 
+        if base not in ("e", "10"):
+            return "Error: Logarithm base must be 'e' or '10'."
+
         df = read_tabular(path)
         df_new = df.copy()
 
@@ -84,6 +87,9 @@ def normalize(path: str, columns: list[str], method: str = "minmax"):
 def smooth(path: str, columns: list[str], window: int = 3, method: str = "mean"):
     """Rolling window smooth. method: 'mean' or 'median'."""
     try:
+        if method not in ("mean", "median"):
+            return "Error: Smoothing method must be 'mean' or 'median'."
+
         df = read_tabular(path)
         df_new = df.copy()
 
@@ -267,8 +273,14 @@ def convert_dtype(path: str, columns: list[str], dtype: str = "numeric", errors:
             if dtype == "numeric":
                 df_new[col] = pd.to_numeric(df_new[col], errors=errors)
             elif dtype == "int":
-                df_new[col] = pd.to_numeric(df_new[col], errors=errors)
-                df_new[col] = df_new[col].astype("Int64")  # nullable int
+                numbers = pd.to_numeric(df_new[col], errors=errors)
+                if errors == "coerce":
+                    # Masking a plain unsigned array would round large integers via float64.
+                    if pd.api.types.is_unsigned_integer_dtype(numbers):
+                        numbers = numbers.astype("UInt64")
+                    numbers = numbers.where(numbers.between(-(2**63), 2**63, inclusive="left"))
+                    numbers = numbers.where(numbers % 1 == 0)
+                df_new[col] = numbers.astype("Int64")
             elif dtype == "float":
                 df_new[col] = pd.to_numeric(df_new[col], errors=errors).astype(float)
             elif dtype == "str":

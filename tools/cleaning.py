@@ -95,7 +95,7 @@ GEOCHEM_PATTERNS = [
 
 # Detection limit pattern and special values
 # Source: geocluster-ai-BE/app/services/format_converter.py (lines 156-196)
-DL_PATTERN = r"^([<>≤≥]|<=|>=)\s*([\d.]+)$"
+DL_PATTERN = r"^([<>≤≥]|<=|>=)\s*(\d+(?:\.\d*)?|\.\d+)$"
 
 SPECIAL_DL_VALUES = {
     "nd": None,     # Not Detected — no numeric value can be inferred
@@ -180,21 +180,39 @@ def _detect_comma_decimals(series) -> dict:
 
 
 def _truncate_result(result: dict, max_chars: int = 1800) -> dict:
-    """Return a copy of result with list fields trimmed to stay under max_chars."""
-    import copy
+    """Fit whole diagnostics into the JSON budget, counting skipped entries by field."""
     import json
-    text = json.dumps(result)
-    if len(text) <= max_chars:
+
+    if len(json.dumps(result)) <= max_chars:
         return result
 
-    out = copy.deepcopy(result)
-    for key in list(out.keys()):
-        if isinstance(out[key], dict):
-            for subkey in list(out[key].keys()):
-                if isinstance(out[key][subkey], list) and len(out[key][subkey]) > 5:
-                    out[key][subkey] = out[key][subkey][:5] + [f"... and {len(out[key][subkey]) - 5} more"]
-        elif isinstance(out[key], list) and len(out[key]) > 5:
-            out[key] = out[key][:5] + [f"... and {len(out[key]) - 5} more"]
+    fields = {k: v for k, v in result.items() if isinstance(v, (list, dict))}
+    omitted = {k: len(v) for k, v in fields.items() if v}
+    out = {k: type(v)() if k in fields else v for k, v in result.items()}
+    out["omitted"] = omitted
+    if len(json.dumps(out)) > max_chars:
+        if "path" in out:
+            del out["path"]
+            omitted["path"] = 1
+        if "error" in out:
+            out["error"] = "Columns not found. Check the requested names."
+            omitted["error_details"] = 1
+
+    # Preserve issue summaries and affected assays before routine classifications.
+    for key in sorted(fields, key=lambda k: k == "column_classification"):
+        values = fields[key]
+        entries = values.items() if isinstance(values, dict) else enumerate(values)
+        for name, value in entries:
+            if isinstance(values, dict):
+                out[key][name] = value
+            else:
+                out[key].append(value)
+            if len(json.dumps(out)) > max_chars:
+                out[key].pop(name if isinstance(values, dict) else -1)
+                break
+            omitted[key] -= 1
+            if not omitted[key]:
+                del omitted[key]
 
     return out
 
@@ -299,7 +317,7 @@ def validate_geology(path: str) -> dict:
     if ambiguous_columns:
         result["comma_decimal_ambiguous"] = ambiguous_columns
         result["issues"].append(
-            f"Ambiguous comma values (could be thousand separators) in {len(ambiguous_columns)} columns — review manually or specify columns explicitly"
+            f"Ambiguous comma values (could be thousand separators) in {len(ambiguous_columns)} columns — review and normalize separately"
         )
 
     # 5. Negative concentrations in geochem columns
@@ -370,7 +388,7 @@ def detect_cleaning_issues(path: str, columns: list[str] = None) -> dict:
     # Validate requested columns exist
     missing_cols = [c for c in target_cols if c not in df.columns]
     if missing_cols:
-        return {"error": f"Columns not found: {missing_cols}", "available_columns": list(df.columns)}
+        return _truncate_result({"error": f"Columns not found: {missing_cols}", "available_columns": list(df.columns)})
 
     result = {"path": resolved, "row_count": len(df), "columns": {}}
 
@@ -445,8 +463,8 @@ def fix_decimals(
 
     Only converts values where the fractional part is NOT exactly 3 digits
     (to avoid mangling thousand separators like '1,234'). Values with exactly
-    3 digits after the comma are skipped and reported as ambiguous — specify
-    those columns explicitly if you're sure they're decimals.
+    3 digits after the comma are skipped even in explicitly selected columns.
+    Review these ambiguous values and normalize them separately.
 
     Non-matching cells in each column are left untouched (no column-wide
     coercion). Only the specific cells matching the comma-decimal pattern
@@ -457,14 +475,17 @@ def fix_decimals(
     Args:
         path: Path to CSV/Excel/LAS file
         columns: Optional list of columns to fix (default: auto-detect, skipping ambiguous)
-        from_separator: Decimal separator to replace (default: ',')
-        to_separator: Replacement decimal separator (default: '.')
+        from_separator: Decimal separator to replace (only ',' supported)
+        to_separator: Replacement decimal separator (only '.' supported)
 
     Returns:
         dict with output_path, columns_fixed, values_converted, ambiguous_skipped
     """
     import re
     import pandas as pd
+
+    if (from_separator, to_separator) != (",", "."):
+        return {"error": "Only conversion from comma (',') to dot ('.') is supported."}
 
     resolved = resolve_path(path)
     df = load(resolved).copy()
@@ -492,7 +513,7 @@ def fix_decimals(
             result["message"] += (
                 f". {len(ambiguous_columns)} column(s) have ambiguous values "
                 "(exactly 3 digits after comma — could be thousand separators). "
-                "Specify columns explicitly if these are decimals."
+                "Review these values and normalize them separately."
             )
         return result
 
@@ -525,13 +546,9 @@ def fix_decimals(
                 # Ambiguous: could be thousand separator — skip
                 col_ambiguous += 1
                 return val
-            # Safe to convert
-            converted = s.replace(from_separator, to_separator)
-            try:
-                col_converted += 1
-                return float(converted)
-            except ValueError:
-                return val  # Should not happen given the regex, but be safe
+            converted = float(s.replace(from_separator, to_separator))
+            col_converted += 1
+            return converted
 
         df[col] = df[col].apply(convert_cell)
         total_converted += col_converted
@@ -550,7 +567,7 @@ def fix_decimals(
         result["ambiguous_skipped"] = total_ambiguous_skipped
         result["ambiguous_note"] = (
             "Values with exactly 3 digits after comma were skipped "
-            "(could be thousand separators). Re-run with explicit columns if these are decimals."
+            "(could be thousand separators). Review these values and normalize them separately."
         )
     if ambiguous_columns:
         result["ambiguous_columns_autodetect"] = ambiguous_columns

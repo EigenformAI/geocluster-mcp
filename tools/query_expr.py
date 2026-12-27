@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import ast
 import operator
+import unicodedata
 
 MAX_LENGTH = 2000
 _POW_LIMIT = 64  # exponent bound when both operands are plain numbers (9**9**9 would never finish)
@@ -119,6 +120,9 @@ def _prepare(expression: str):
     does (so 'a > 1 & b < 5' means (a > 1) and (b < 5), not Python's a > (1 & b) < 5).
     Returns (text, {placeholder: name}).
     """
+    # Python normalizes bare identifiers when parsing the expression.
+    normalized = unicodedata.normalize("NFKC", expression)
+    placeholder_index = 0
     out, names, i, quote = [], {}, 0, None
     while i < len(expression):
         c = expression[i]
@@ -137,7 +141,11 @@ def _prepare(expression: str):
             end = expression.find("`", i + 1)
             if end < 0:
                 raise ExpressionError("a backtick-quoted column name is not closed")
-            placeholder = f"_bt{len(names)}_"
+            while True:
+                placeholder = f"_bt{placeholder_index}_"
+                placeholder_index += 1
+                if placeholder not in normalized:
+                    break
             names[placeholder] = expression[i + 1:end]
             out.append(placeholder)
             i = end + 1
