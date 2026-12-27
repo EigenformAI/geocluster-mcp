@@ -31,28 +31,22 @@ def resolve_path(path: str) -> str:
     return resolved
 
 
-def read_tabular(path: str, **kwargs):
+def read_tabular(path: str):
     """Read CSV, Excel, or LAS file into DataFrame. Relative paths are workspace paths (X-1)."""
     import pandas as pd
 
     path = resolve_path(path)  # was read as given: relative to the server's cwd, and unchecked
     ext = os.path.splitext(path)[1].lower()
     if ext == ".csv":
-        return pd.read_csv(path, **kwargs)
+        return pd.read_csv(path)
     elif ext in (".xls", ".xlsx"):
-        return pd.read_excel(path, **kwargs)
+        return pd.read_excel(path)
     elif ext == ".las":
         import lasio
 
-        las = lasio.read(path)
-        df = las.df().reset_index()
-        if "nrows" in kwargs:
-            df = df.head(kwargs["nrows"])
-        if "usecols" in kwargs:
-            df = df[kwargs["usecols"]]
-        return df
+        return lasio.read(path).df().reset_index()
     else:
-        raise ValueError(f"Unsupported format: {ext}. Use .csv, .xlsx, or .las")
+        raise ValueError(f"Unsupported format: {ext}. Use .csv, .xls, .xlsx, or .las")
 
 
 def validate_run_dir(raw: str, source: str = "GEOCLUSTER_RUN_DIR") -> str:
@@ -83,14 +77,9 @@ def validate_call_run_dir(raw) -> str:
 
 
 def _load_run_dir():
-    """
-    Server-wide run folder from GEOCLUSTER_RUN_DIR (api 2: one server per conversation).
-
-    The runtime gateway starts one MCP server per concurrent conversation with
-    GEOCLUSTER_RUN_DIR=runs/<conversation id>, so conversations sharing a workspace never
-    write over each other's outputs. Unset (the shared server, host CLI, tests): None and
-    outputs go next to their input as before. An invalid value stops the server at startup
-    instead of silently writing to the shared workspace (X-6).
+    """Read the optional GEOCLUSTER_RUN_DIR default for SSE or imported tools.
+    Invalid settings stop startup. Shared HTTP rejects a server-wide default
+    and requires a run_dir on each call instead.
     """
     raw = os.environ.get("GEOCLUSTER_RUN_DIR", "").strip()
     if not raw:
@@ -135,39 +124,36 @@ def _contained(output_dir: str) -> str:
     return output_dir
 
 
-def default_results_dir() -> str:
-    """results/ under output_root(). Used when a tool has no input file to put results next to."""
-    output_dir = os.path.join(output_root(), "results")
+def _ensure_output_dir(output_dir: str) -> str:
+    _contained(output_dir)
     os.makedirs(output_dir, exist_ok=True)
     return _contained(output_dir)
+
+
+def default_results_dir() -> str:
+    """results/ under output_root(). Used when a tool has no input file to put results next to."""
+    return _ensure_output_dir(os.path.join(output_root(), "results"))
 
 
 def get_output_dir(input_path: str) -> str:
     """
     Get the output directory for results derived from ``input_path``.
 
-    Without a run folder: a 'results' folder next to the input file (unchanged).
-    With a run folder (the call's run_dir, or GEOCLUSTER_RUN_DIR): inputs outside it write to
-    <run>/results/; inputs already inside it (a previous step's output) write next to themselves,
-    so a chain of steps stays in one folder instead of nesting results/results/.
-
-    Args:
-        input_path: Path to the input file being processed
-
-    Returns:
-        Absolute path to the results directory
+    Use results/ inside a directory or beside a file. Reuse an explicit results/
+    directory. A run redirects outside inputs to <run>/results/ and keeps files
+    already in a results/ directory there.
     """
     resolved_path = resolve_path(input_path)
-    input_dir = os.path.dirname(os.path.abspath(resolved_path))
+    if resolved_path == output_root():
+        return default_results_dir()
+    is_dir = os.path.isdir(resolved_path)
+    input_dir = resolved_path if is_dir else os.path.dirname(resolved_path)
     run_dir = current_run_dir()
     if run_dir and not (input_dir == run_dir or input_dir.startswith(run_dir + os.sep)):
         return default_results_dir()
-    if run_dir and os.path.basename(input_dir) == "results":
-        output_dir = input_dir
-    else:
-        output_dir = os.path.join(input_dir, "results")
-    os.makedirs(output_dir, exist_ok=True)
-    return _contained(output_dir)
+    if (run_dir or is_dir) and os.path.basename(input_dir) == "results":
+        return _ensure_output_dir(input_dir)
+    return _ensure_output_dir(os.path.join(input_dir, "results"))
 
 
 # Path separators and control characters: a suffix built from a column name or a method argument must not add a folder.
@@ -236,7 +222,7 @@ def atomic_raster(output_path: str):
 
 
 def save_csv(df, input_path: str, suffix: str) -> str:
-    """Save a DataFrame to results folder next to input file."""
+    """Save a DataFrame as CSV in the folder selected by get_output_dir."""
     output_path = _output_path(input_path, suffix, ".csv")
     with atomic_output(output_path, keep_ext=False) as tmp:
         df.to_csv(tmp, index=False)
@@ -244,7 +230,7 @@ def save_csv(df, input_path: str, suffix: str) -> str:
 
 
 def save_raster(data, meta, input_path: str, suffix: str) -> str:
-    """Save raster data to results folder next to input file."""
+    """Save a raster in the folder selected by get_output_dir."""
     import rasterio
 
     output_path = _output_path(input_path, suffix)
@@ -260,7 +246,7 @@ def save_raster(data, meta, input_path: str, suffix: str) -> str:
 
 
 def save_plot(input_path: str, suffix: str) -> str:
-    """Save matplotlib plot to results folder next to input file."""
+    """Save the current plot as PNG in the folder selected by get_output_dir."""
     import matplotlib.pyplot as plt
 
     output_path = _output_path(input_path, suffix, ".png")
@@ -268,8 +254,3 @@ def save_plot(input_path: str, suffix: str) -> str:
         plt.savefig(tmp, bbox_inches="tight", dpi=150)
     plt.close()
     return output_path
-
-
-def save_file(input_path: str, suffix: str, ext: str = None) -> str:
-    """Get output path for any file type."""
-    return _output_path(input_path, suffix, ext)

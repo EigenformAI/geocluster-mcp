@@ -108,7 +108,22 @@ def test_provenance_log_is_replaced_atomically(run_dir):
     assert [p for p in os.listdir(run_dir / "results") if p.startswith(".")] == []
 
 
-# --- review fixes (2026-10-01) ---------------------------------------------------------------------------------------
+def test_failed_provenance_write_keeps_the_previous_log(run_dir, monkeypatch):
+    from tools.provenance import summarize_provenance
+
+    summarize_provenance()
+    log = run_dir / "results" / "provenance_log.json"
+    previous = log.read_bytes()
+
+    def fail_dump(data, stream, **kwargs):
+        stream.write("[{")
+        raise OSError("interrupted log")
+
+    monkeypatch.setattr(json, "dump", fail_dump)
+    with pytest.raises(OSError, match="interrupted log"):
+        summarize_provenance()
+    assert log.read_bytes() == previous
+    assert list(log.parent.iterdir()) == [log]
 
 
 def test_a_long_output_name_still_fits(data, run_dir, workspace):
@@ -153,16 +168,34 @@ def test_a_replaced_raster_drops_the_old_statistics_and_overviews(workspace, run
     assert sorted(os.listdir(run_dir / "results")) == ["scene_gradient.dat", "scene_gradient.hdr"]
 
 
-def test_export_all_skips_temps_and_leaves_no_partial_zip(workspace, run_dir):
+def test_export_all_skips_temps_and_leaves_no_partial_zip(run_dir, monkeypatch):
+    import time
     import zipfile
+    from pathlib import Path
 
     from tools.provenance import export_artifact
 
+    monkeypatch.setattr(time, "time", lambda: 1_700_000_000)
     results = run_dir / "results"
     results.mkdir(parents=True)
     (results / "a.csv").write_text("x\n1\n")
     (results / ".a_fixed.0123456789ab.tmp").write_text("half")
     out = export_artifact()
-    with zipfile.ZipFile(out["output_path"]) as z:
+    archive = Path(out["output_path"])
+    with zipfile.ZipFile(archive) as z:
         assert z.namelist() == ["a.csv"]
-    assert [p for p in os.listdir(results) if p.startswith(".")] == [".a_fixed.0123456789ab.tmp"]
+    expected = {"a.csv", ".a_fixed.0123456789ab.tmp", archive.name}
+    assert set(os.listdir(results)) == expected
+    previous = archive.read_bytes()
+    (results / "a.csv").write_text("x\n2\n")
+    write = zipfile.ZipFile.write
+
+    def fail_after_member(self, *args, **kwargs):
+        write(self, *args, **kwargs)
+        raise OSError("interrupted export")
+
+    monkeypatch.setattr(zipfile.ZipFile, "write", fail_after_member)
+    with pytest.raises(OSError, match="interrupted export"):
+        export_artifact()
+    assert archive.read_bytes() == previous
+    assert set(os.listdir(results)) == expected
