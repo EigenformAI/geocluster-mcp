@@ -5,7 +5,7 @@ import math
 import os
 from typing import List
 
-from .config import resolve_path, read_tabular
+from .config import resolve_path
 from . import dataframe_cache
 from .query_expr import ExpressionError, filter_rows
 
@@ -209,7 +209,6 @@ def profile_geochem(
         if missing:
             return f"Error: Columns {missing} not found."
 
-        # Map back to resolved names
         from_col = resolved_cols[0]
         to_col = resolved_cols[1]
         element_cols = resolved_cols[2:]
@@ -228,8 +227,6 @@ def profile_geochem(
         }
 
         for col in element_cols:
-            if col not in df.columns:
-                continue
             vals = df[col]
             valid = vals.notna() & thickness.notna()
             v = vals[valid]
@@ -314,14 +311,12 @@ def query_data(path: str, operation: str, columns: List[str] = None,
             pairs.sort(key=lambda p: abs(p["r"]), reverse=True)
             return {"threshold": threshold, "pairs": pairs, "total_pairs": len(pairs)}
 
-        elif operation == "head":
+        elif operation in ("head", "tail", "sample"):
+            data = df[resolved_cols] if resolved_cols else df
             n = min(n, 20)
-            subset = df[resolved_cols].head(n) if resolved_cols else df.head(n)
-            return {"rows": _sanitize_for_json(subset.to_dict(orient="records")), "count": len(subset)}
-
-        elif operation == "tail":
-            n = min(n, 20)
-            subset = df[resolved_cols].tail(n) if resolved_cols else df.tail(n)
+            if operation == "sample":
+                n = min(n, len(data))
+            subset = getattr(data, operation)(n)
             return {"rows": _sanitize_for_json(subset.to_dict(orient="records")), "count": len(subset)}
 
         elif operation == "value_counts":
@@ -332,12 +327,6 @@ def query_data(path: str, operation: str, columns: List[str] = None,
                 counts = df[col].value_counts().head(n)
                 result[col] = {str(k): int(v) for k, v in counts.items()}
             return {"value_counts": result}
-
-        elif operation == "sample":
-            n = min(n, 20)
-            n = min(n, len(df))
-            subset = df[resolved_cols].sample(n) if resolved_cols else df.sample(n)
-            return {"rows": _sanitize_for_json(subset.to_dict(orient="records")), "count": len(subset)}
 
         elif operation == "percentiles":
             subset = df[resolved_cols] if resolved_cols else df.select_dtypes(include="number")

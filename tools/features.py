@@ -2,9 +2,8 @@
 # bodies for fast MCP startup (<2s). See config.py header for rationale.
 
 import ast
-import os
 
-from .config import save_raster, save_csv, get_output_dir, read_tabular, resolve_path
+from .config import save_raster, save_csv, read_tabular, resolve_path
 
 
 def _validate_band_math_expr(expression: str, allowed_names: set[str]) -> None:
@@ -231,7 +230,6 @@ def compute_ratios(path: str, pairs: list[str]):
     try:
         df = read_tabular(path)
         df_new = df.copy()
-        created_cols = []
 
         for pair in pairs:
             if "/" not in pair:
@@ -244,7 +242,6 @@ def compute_ratios(path: str, pairs: list[str]):
             denominator = df[den].replace(0, float("nan"))
             col_name = f"{num}_over_{den}"
             df_new[col_name] = df[num] / denominator
-            created_cols.append(col_name)
 
         output_path = save_csv(df_new, path, "ratios")
 

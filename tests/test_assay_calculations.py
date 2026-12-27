@@ -26,6 +26,8 @@ def test_rare_missing_assay_is_reported(workspace):
 
 
 def test_uncached_dataset_can_still_be_queried(workspace, monkeypatch):
+    # The cache keeps lifetime counters even after dropping entries.
+    monkeypatch.setattr(dataframe_cache, "_stats", dataframe_cache._stats.copy())
     monkeypatch.setattr(dataframe_cache, "SKIP_OVER_HALF", True)
     monkeypatch.setattr(dataframe_cache, "MAX_CACHE_MB", 0)
     (workspace / "samples.csv").write_text("Au\n4\n")
@@ -45,7 +47,7 @@ def test_correlation_threshold_precedes_display_rounding(workspace):
     x = np.array([1, -1, 0, 0])
     y = np.array([0, 0, 1, -1])
     r = -0.70001
-    pd.DataFrame({"Au": x, "Cu": r*x + np.sqrt(1-r*r)*y, "Zn": x}).to_csv(
+    pd.DataFrame({"Au": x, "Cu": r * x + np.sqrt(1 - r * r) * y, "Zn": x}).to_csv(
         workspace / "samples.csv", index=False
     )
     query = hygiene.query_data
@@ -73,10 +75,13 @@ def test_count_requires_numeric_input_beyond_group_and_coordinates(workspace):
     assert error.startswith("Error") and "numeric" in error
 
 
-@pytest.mark.parametrize("tool, key", [
-    (cleaning.validate_geology, "column_classification"),
-    (cleaning.detect_cleaning_issues, "columns"),
-])
+@pytest.mark.parametrize(
+    "tool, key",
+    [
+        (cleaning.validate_geology, "column_classification"),
+        (cleaning.detect_cleaning_issues, "columns"),
+    ],
+)
 def test_wide_diagnostics_disclose_omissions(workspace, tool, key):
     columns = ["Au"] + [f"measurement_{i}" for i in range(100)]
     pd.DataFrame([[-1] * len(columns)], columns=columns).to_csv(workspace / "wide.csv", index=False)
@@ -113,9 +118,13 @@ def test_malformed_limits_count_as_parse_errors_without_losing_valid_rows(worksp
     np.testing.assert_allclose(pd.read_csv(result["output_path"]).Au, [0.25, np.nan, 1, np.nan])
 
 
-@pytest.mark.parametrize("tool, options", [
-    (transforms.smooth, {"method": "sum"}), (transforms.log_transform, {"base": "2"}),
-])
+@pytest.mark.parametrize(
+    "tool, options",
+    [
+        (transforms.smooth, {"method": "sum"}),
+        (transforms.log_transform, {"base": "2"}),
+    ],
+)
 def test_unsupported_transforms_do_not_publish_a_file(workspace, tool, options):
     (workspace / "samples.csv").write_text("Au\n3\n")
     assert tool("samples.csv", ["Au"], **options).startswith("Error")
@@ -132,7 +141,7 @@ def test_integer_coercion_only_masks_invalid_values(workspace):
 
 
 def test_integer_coercion_preserves_large_valid_integers_next_to_overflow(workspace):
-    (workspace / "samples.csv").write_text(f"id,Au\n1,{2**63-1}\n2,{2**63}\n")
+    (workspace / "samples.csv").write_text(f"id,Au\n1,{2**63 - 1}\n2,{2**63}\n")
     result = transforms.convert_dtype("samples.csv", ["Au"], "int")
     output = pd.read_csv(result["output_path"], dtype=str, keep_default_na=False)
-    assert output.Au.tolist() == [str(2**63-1), ""]
+    assert output.Au.tolist() == [str(2**63 - 1), ""]

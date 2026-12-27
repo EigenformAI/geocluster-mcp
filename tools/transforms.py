@@ -34,24 +34,22 @@ def log_transform(path: str, columns: list[str], base: str = "e"):
         return f"Error: {str(e)}"
 
 
+def _scale_columns(df, columns, scaler, suffix):
+    data = df[columns]
+    transformed = scaler.fit_transform(data.fillna(data.mean()))
+    result = df.copy()
+    for i, col in enumerate(columns):
+        result[f"{col}_{suffix}"] = transformed[:, i]
+    return result
+
+
 def standardize(path: str, columns: list[str]):
     """Z-score standardize columns (mean=0, std=1)."""
     try:
         from sklearn.preprocessing import StandardScaler
 
         df = read_tabular(path)
-        scaler = StandardScaler()
-
-        data = df[columns].fillna(df[columns].mean())
-        transformed = scaler.fit_transform(data)
-
-        df_new = df.copy()
-        new_cols = []
-        for i, col in enumerate(columns):
-            new_col_name = f"{col}_z"
-            df_new[new_col_name] = transformed[:, i]
-            new_cols.append(new_col_name)
-
+        df_new = _scale_columns(df, columns, StandardScaler(), "z")
         output_path = save_csv(df_new, path, "std")
 
         return {"output_path": output_path}
@@ -66,18 +64,10 @@ def normalize(path: str, columns: list[str], method: str = "minmax"):
 
         df = read_tabular(path)
 
-        if method == "minmax":
-            scaler = MinMaxScaler()
-        else:
+        if method != "minmax":
             return "Error: Only 'minmax' method supported currently."
 
-        data = df[columns].fillna(df[columns].mean())
-        transformed = scaler.fit_transform(data)
-
-        df_new = df.copy()
-        for i, col in enumerate(columns):
-            df_new[f"{col}_norm"] = transformed[:, i]
-
+        df_new = _scale_columns(df, columns, MinMaxScaler(), "norm")
         output_path = save_csv(df_new, path, "norm")
         return {"status": "success", "output_path": output_path}
     except Exception as e:
@@ -202,7 +192,6 @@ def filter_rows(path: str, column: str, operator: str, value: str = ""):
         elif operator == "contains":
             mask = col.astype(str).str.contains(str(value), case=False, na=False)
         elif operator in ("in", "not_in"):
-            # Parse comma-separated values, coerce to column dtype
             raw_values = [v.strip() for v in str(value).split(",") if v.strip()]
             if pd.api.types.is_numeric_dtype(col):
                 typed_values = []
@@ -218,7 +207,6 @@ def filter_rows(path: str, column: str, operator: str, value: str = ""):
             else:
                 mask = ~col.isin(typed_values)
         else:
-            # Try numeric comparison first, fall back to string
             try:
                 typed_value = float(value) if pd.api.types.is_numeric_dtype(col) else value
             except (ValueError, TypeError):

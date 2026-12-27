@@ -3,7 +3,7 @@
 
 import os
 
-from .config import get_output_dir, save_raster, read_tabular, resolve_path
+from .config import get_output_dir, read_tabular, resolve_path
 
 
 def reproject(
@@ -66,12 +66,28 @@ def reproject(
         return f"Error reprojecting data: {str(e)}"
 
 
+def _write_bilinear(src, output_path, profile):
+    import rasterio
+    from rasterio.enums import Resampling
+    from rasterio.warp import reproject
+
+    with rasterio.open(output_path, "w", **profile) as dst:
+        for index in src.indexes:
+            reproject(
+                source=rasterio.band(src, index),
+                destination=rasterio.band(dst, index),
+                src_transform=src.transform,
+                src_crs=src.crs,
+                dst_transform=profile["transform"],
+                dst_crs=profile["crs"],
+                resampling=Resampling.bilinear,
+            )
+
+
 def resample(path: str, scale_factor: float = 0.5):
     """Resample raster resolution (0.5=half, 2.0=double)."""
     try:
         import rasterio
-        from rasterio.warp import reproject as rio_reproject
-        from rasterio.enums import Resampling
 
         with rasterio.open(resolve_path(path)) as src:
             new_width = int(src.width * scale_factor)
@@ -92,17 +108,7 @@ def resample(path: str, scale_factor: float = 0.5):
                 output_dir, f"{name}_resampled_{scale_factor}x{ext}"
             )
 
-            with rasterio.open(output_path, "w", **kwargs) as dst:
-                for i in range(1, src.count + 1):
-                    rio_reproject(
-                        source=rasterio.band(src, i),
-                        destination=rasterio.band(dst, i),
-                        src_transform=src.transform,
-                        src_crs=src.crs,
-                        dst_transform=dst_transform,
-                        dst_crs=src.crs,
-                        resampling=Resampling.bilinear,
-                    )
+            _write_bilinear(src, output_path, kwargs)
 
             return {"output_path": output_path}
 
@@ -159,8 +165,6 @@ def align_grids(source_path: str, reference_path: str):
     """Align source raster to match reference raster's grid and CRS."""
     try:
         import rasterio
-        from rasterio.warp import reproject as rio_reproject
-        from rasterio.enums import Resampling
 
         with rasterio.open(resolve_path(reference_path)) as ref:
             dst_crs = ref.crs
@@ -185,17 +189,7 @@ def align_grids(source_path: str, reference_path: str):
             ref_name = os.path.splitext(os.path.basename(reference_path))[0]
             output_path = os.path.join(output_dir, f"{name}_aligned_to_{ref_name}.tif")
 
-            with rasterio.open(output_path, "w", **dst_profile) as dst:
-                for i in range(1, src.count + 1):
-                    rio_reproject(
-                        source=rasterio.band(src, i),
-                        destination=rasterio.band(dst, i),
-                        src_transform=src.transform,
-                        src_crs=src.crs,
-                        dst_transform=dst_transform,
-                        dst_crs=dst_crs,
-                        resampling=Resampling.bilinear,
-                    )
+            _write_bilinear(src, output_path, dst_profile)
 
             return {"output_path": output_path}
 

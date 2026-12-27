@@ -17,9 +17,16 @@ from tools import features, hygiene, spatial
 def write_raster(path, data, pixel_size=1, nodata=None):
     count, height, width = data.shape
     with rasterio.open(
-        path, "w", driver="GTiff", crs="EPSG:3857", nodata=nodata,
+        path,
+        "w",
+        driver="GTiff",
+        crs="EPSG:3857",
+        nodata=nodata,
         transform=from_origin(10, 20, pixel_size, pixel_size),
-        count=count, width=width, height=height, dtype=data.dtype,
+        count=count,
+        width=width,
+        height=height,
+        dtype=data.dtype,
     ) as dst:
         dst.write(data)
 
@@ -62,7 +69,8 @@ def test_verbose_statistics_mask_each_band_and_keep_first_band_summary(workspace
     report = hygiene.inspect_raster("survey.tif", verbose=True)
     assert report["statistics"] == {"min": 1, "max": 3, "mean": 2, "std": 1}
     assert report["band_statistics"] == [
-        report["statistics"], {"min": None, "max": None, "mean": None, "std": None},
+        report["statistics"],
+        {"min": None, "max": None, "mean": None, "std": None},
         {"min": 9, "max": 9, "mean": 9, "std": 0},
     ]
     json.dumps(report, allow_nan=False)
