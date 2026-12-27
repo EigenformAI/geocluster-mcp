@@ -1,8 +1,8 @@
 """Per-conversation output folder (design invariant X-7).
 
-The runtime gateway starts one MCP server per concurrent conversation with
-GEOCLUSTER_RUN_DIR=runs/<id>; every file the tools write must land under that folder.
-Without it (shared server, host CLI) outputs go next to their input, as before.
+Shared HTTP requires run_dir per call. SSE and imported tools can use GEOCLUSTER_RUN_DIR
+as a default. Only when neither applies does get_output_dir always choose results/
+beside the input.
 """
 
 from __future__ import annotations

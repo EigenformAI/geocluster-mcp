@@ -77,14 +77,9 @@ def validate_call_run_dir(raw) -> str:
 
 
 def _load_run_dir():
-    """
-    Server-wide run folder from GEOCLUSTER_RUN_DIR (api 2: one server per conversation).
-
-    The runtime gateway starts one MCP server per concurrent conversation with
-    GEOCLUSTER_RUN_DIR=runs/<conversation id>, so conversations sharing a workspace never
-    write over each other's outputs. Unset (the shared server, host CLI, tests): None and
-    outputs go next to their input as before. An invalid value stops the server at startup
-    instead of silently writing to the shared workspace (X-6).
+    """Read the optional GEOCLUSTER_RUN_DIR default for SSE or imported tools.
+    Invalid settings stop startup. Shared HTTP rejects a server-wide default
+    and requires a run_dir on each call instead.
     """
     raw = os.environ.get("GEOCLUSTER_RUN_DIR", "").strip()
     if not raw:
@@ -140,10 +135,9 @@ def get_output_dir(input_path: str) -> str:
     """
     Get the output directory for results derived from ``input_path``.
 
-    Without a run folder: a 'results' folder next to the input file (unchanged).
-    With a run folder (the call's run_dir, or GEOCLUSTER_RUN_DIR): inputs outside it write to
-    <run>/results/; inputs already inside it (a previous step's output) write next to themselves,
-    so a chain of steps stays in one folder instead of nesting results/results/.
+    Without a run folder, use results/ beside the input.
+    With a run folder, route outside inputs to <run>/results/. For inputs inside the run,
+    append results/ to the input directory unless it is already named results.
 
     Args:
         input_path: Path to the input file being processed
@@ -230,7 +224,7 @@ def atomic_raster(output_path: str):
 
 
 def save_csv(df, input_path: str, suffix: str) -> str:
-    """Save a DataFrame to results folder next to input file."""
+    """Save a DataFrame as CSV in the folder selected by get_output_dir."""
     output_path = _output_path(input_path, suffix, ".csv")
     with atomic_output(output_path, keep_ext=False) as tmp:
         df.to_csv(tmp, index=False)
@@ -238,7 +232,7 @@ def save_csv(df, input_path: str, suffix: str) -> str:
 
 
 def save_raster(data, meta, input_path: str, suffix: str) -> str:
-    """Save raster data to results folder next to input file."""
+    """Save a raster in the folder selected by get_output_dir."""
     import rasterio
 
     output_path = _output_path(input_path, suffix)
@@ -254,7 +248,7 @@ def save_raster(data, meta, input_path: str, suffix: str) -> str:
 
 
 def save_plot(input_path: str, suffix: str) -> str:
-    """Save matplotlib plot to results folder next to input file."""
+    """Save the current plot as PNG in the folder selected by get_output_dir."""
     import matplotlib.pyplot as plt
 
     output_path = _output_path(input_path, suffix, ".png")

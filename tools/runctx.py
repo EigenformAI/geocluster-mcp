@@ -10,8 +10,8 @@ validation like any unknown keyword. main.py sets SHARED for the shared server, 
   write into the shared workspace.
 - threaded(): runs a sync tool in a worker thread (anyio.to_thread copies the ContextVar), so one conversation's slow
   tool doesn't stall the others. Bounded by a global limiter and a per-run limiter. A cancelled call returns at once
-  and its thread runs to completion in the background (abandon_on_cancel=True); outputs are written atomically, so an
-  abandoned or killed thread never leaves a partial file. Shielding the call instead kept a SIGTERM'd server alive
+  and its thread can keep writing in the background (abandon_on_cancel=True). Only staged writes protect the final
+  path from partial data if the server stops mid-write. Shielding the call instead kept a SIGTERM'd server alive
   until the tool finished (over 60 s for a UMAP, measured 2026-10-01). An abandoned thread no longer holds its limiter
   slot; in_flight() still counts it.
 - warm_up(): builds sklearn's threadpool controller before any tool thread exists (see its docstring).
