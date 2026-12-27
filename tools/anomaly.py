@@ -16,7 +16,6 @@ def compute_anomaly(path: str, columns: list[str], method: str = "zscore"):
             data = df[col]
 
             if method == "zscore":
-                # (Value - Mean) / StdDev
                 mean = data.mean()
                 std = data.std()
                 df_new[f"{col}_anom_z"] = (data - mean) / std
@@ -72,7 +71,6 @@ def rank_by_metric(path: str, metric: str, top_n: int = 10):
         if metric not in df.columns:
             return f"Error: Column {metric} not found."
 
-        # Sort descending (Highest first)
         df_sorted = df.sort_values(by=metric, ascending=False).head(top_n)
 
         output_path = save_csv(df_sorted, path, f"top_{top_n}_{metric}")
