@@ -3,7 +3,7 @@
 
 import os
 
-from .config import _output_path, atomic_output, get_output_dir, save_raster, read_tabular, resolve_path
+from .config import _output_path, atomic_output, get_output_dir, read_tabular, resolve_path
 
 
 def reproject(
@@ -13,7 +13,8 @@ def reproject(
     y_col: str = None,
     source_crs: str = None,
 ):
-    """Reproject dataset to a new CRS. For CSV: provide x_col, y_col, source_crs."""
+    """Reproject vectors to GeoJSON, using source_crs if metadata is absent.
+    For CSV output, supply a CSV with x_col, y_col and source_crs."""
     try:
         import pandas as pd
         import geopandas as gpd
@@ -35,14 +36,17 @@ def reproject(
 
         else:
             gdf = gpd.read_file(resolve_path(path))
-            if source_crs:
-                gdf.to_crs(source_crs, inplace=True)
+            if gdf.crs is None:
+                if not source_crs:
+                    return "Error: Input vector has no CRS. Please provide 'source_crs'."
+                gdf.set_crs(source_crs, inplace=True)
 
         gdf_transformed = gdf.to_crs(target_crs)
 
         # through _output_path/atomic_output like every other tool: a second run gets a new name, never the first's
         safe_target = target_crs.replace(":", "-").replace(" ", "")
-        output_path = _output_path(path, safe_target)
+        ext = ".csv" if path.endswith(".csv") else ".geojson"
+        output_path = _output_path(path, safe_target, ext=ext)
 
         if path.endswith(".csv"):
             gdf_transformed[x_col] = gdf_transformed.geometry.x
@@ -59,12 +63,28 @@ def reproject(
         return f"Error reprojecting data: {str(e)}"
 
 
+def _write_bilinear(src, output_path, profile):
+    import rasterio
+    from rasterio.enums import Resampling
+    from rasterio.warp import reproject
+
+    with rasterio.open(output_path, "w", **profile) as dst:
+        for index in src.indexes:
+            reproject(
+                source=rasterio.band(src, index),
+                destination=rasterio.band(dst, index),
+                src_transform=src.transform,
+                src_crs=src.crs,
+                dst_transform=profile["transform"],
+                dst_crs=profile["crs"],
+                resampling=Resampling.bilinear,
+            )
+
+
 def resample(path: str, scale_factor: float = 0.5):
     """Resample raster resolution (0.5=half, 2.0=double)."""
     try:
         import rasterio
-        from rasterio.warp import reproject as rio_reproject
-        from rasterio.enums import Resampling
 
         with rasterio.open(resolve_path(path)) as src:
             new_width = int(src.width * scale_factor)
@@ -85,17 +105,7 @@ def resample(path: str, scale_factor: float = 0.5):
                 output_dir, f"{name}_resampled_{scale_factor}x{ext}"
             )
 
-            with rasterio.open(output_path, "w", **kwargs) as dst:
-                for i in range(1, src.count + 1):
-                    rio_reproject(
-                        source=rasterio.band(src, i),
-                        destination=rasterio.band(dst, i),
-                        src_transform=src.transform,
-                        src_crs=src.crs,
-                        dst_transform=dst_transform,
-                        dst_crs=src.crs,
-                        resampling=Resampling.bilinear,
-                    )
+            _write_bilinear(src, output_path, kwargs)
 
             return {"output_path": output_path}
 
@@ -152,17 +162,15 @@ def align_grids(source_path: str, reference_path: str):
     """Align source raster to match reference raster's grid and CRS."""
     try:
         import rasterio
-        from rasterio.warp import reproject as rio_reproject
-        from rasterio.enums import Resampling
 
         with rasterio.open(resolve_path(reference_path)) as ref:
             dst_crs = ref.crs
             dst_transform = ref.transform
             dst_width = ref.width
             dst_height = ref.height
-            dst_profile = ref.profile.copy()
 
         with rasterio.open(resolve_path(source_path)) as src:
+            dst_profile = src.meta.copy()
             dst_profile.update(
                 {
                     "crs": dst_crs,
@@ -178,17 +186,7 @@ def align_grids(source_path: str, reference_path: str):
             ref_name = os.path.splitext(os.path.basename(reference_path))[0]
             output_path = os.path.join(output_dir, f"{name}_aligned_to_{ref_name}.tif")
 
-            with rasterio.open(output_path, "w", **dst_profile) as dst:
-                for i in range(1, src.count + 1):
-                    rio_reproject(
-                        source=rasterio.band(src, i),
-                        destination=rasterio.band(dst, i),
-                        src_transform=src.transform,
-                        src_crs=src.crs,
-                        dst_transform=dst_transform,
-                        dst_crs=dst_crs,
-                        resampling=Resampling.bilinear,
-                    )
+            _write_bilinear(src, output_path, dst_profile)
 
             return {"output_path": output_path}
 
