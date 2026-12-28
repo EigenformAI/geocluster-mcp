@@ -31,28 +31,22 @@ def resolve_path(path: str) -> str:
     return resolved
 
 
-def read_tabular(path: str, **kwargs):
+def read_tabular(path: str):
     """Read CSV, Excel, or LAS file into DataFrame. Relative paths are workspace paths (X-1)."""
     import pandas as pd
 
     path = resolve_path(path)  # was read as given: relative to the server's cwd, and unchecked
     ext = os.path.splitext(path)[1].lower()
     if ext == ".csv":
-        return pd.read_csv(path, **kwargs)
+        return pd.read_csv(path)
     elif ext in (".xls", ".xlsx"):
-        return pd.read_excel(path, **kwargs)
+        return pd.read_excel(path)
     elif ext == ".las":
         import lasio
 
-        las = lasio.read(path)
-        df = las.df().reset_index()
-        if "nrows" in kwargs:
-            df = df.head(kwargs["nrows"])
-        if "usecols" in kwargs:
-            df = df[kwargs["usecols"]]
-        return df
+        return lasio.read(path).df().reset_index()
     else:
-        raise ValueError(f"Unsupported format: {ext}. Use .csv, .xlsx, or .las")
+        raise ValueError(f"Unsupported format: {ext}. Use .csv, .xls, .xlsx, or .las")
 
 
 def validate_run_dir(raw: str, source: str = "GEOCLUSTER_RUN_DIR") -> str:
@@ -83,14 +77,9 @@ def validate_call_run_dir(raw) -> str:
 
 
 def _load_run_dir():
-    """
-    Server-wide run folder from GEOCLUSTER_RUN_DIR (api 2: one server per conversation).
-
-    The runtime gateway starts one MCP server per concurrent conversation with
-    GEOCLUSTER_RUN_DIR=runs/<conversation id>, so conversations sharing a workspace never
-    write over each other's outputs. Unset (the shared server, host CLI, tests): None and
-    outputs go next to their input as before. An invalid value stops the server at startup
-    instead of silently writing to the shared workspace (X-6).
+    """Read the optional GEOCLUSTER_RUN_DIR default for SSE or imported tools.
+    Invalid settings stop startup. Shared HTTP rejects a server-wide default
+    and requires a run_dir on each call instead.
     """
     raw = os.environ.get("GEOCLUSTER_RUN_DIR", "").strip()
     if not raw:
@@ -135,70 +124,104 @@ def _contained(output_dir: str) -> str:
     return output_dir
 
 
-def default_results_dir() -> str:
-    """results/ under output_root(). Used when a tool has no input file to put results next to."""
-    output_dir = os.path.join(output_root(), "results")
+def _ensure_output_dir(output_dir: str) -> str:
+    _contained(output_dir)
     os.makedirs(output_dir, exist_ok=True)
     return _contained(output_dir)
+
+
+def default_results_dir() -> str:
+    """results/ under output_root(). Used when a tool has no input file to put results next to."""
+    return _ensure_output_dir(os.path.join(output_root(), "results"))
 
 
 def get_output_dir(input_path: str) -> str:
     """
     Get the output directory for results derived from ``input_path``.
 
-    Without a run folder: a 'results' folder next to the input file (unchanged).
-    With a run folder (the call's run_dir, or GEOCLUSTER_RUN_DIR): inputs outside it write to
-    <run>/results/; inputs already inside it (a previous step's output) write next to themselves,
-    so a chain of steps stays in one folder instead of nesting results/results/.
-
-    Args:
-        input_path: Path to the input file being processed
-
-    Returns:
-        Absolute path to the results directory
+    Use results/ inside a directory or beside a file. Reuse an explicit results/
+    directory. A run redirects outside inputs to <run>/results/ and keeps files
+    already in a results/ directory there.
     """
     resolved_path = resolve_path(input_path)
-    input_dir = os.path.dirname(os.path.abspath(resolved_path))
+    if resolved_path == output_root():
+        return default_results_dir()
+    is_dir = os.path.isdir(resolved_path)
+    input_dir = resolved_path if is_dir else os.path.dirname(resolved_path)
     run_dir = current_run_dir()
     if run_dir and not (input_dir == run_dir or input_dir.startswith(run_dir + os.sep)):
         return default_results_dir()
-    if run_dir and os.path.basename(input_dir) == "results":
-        output_dir = input_dir
-    else:
-        output_dir = os.path.join(input_dir, "results")
-    os.makedirs(output_dir, exist_ok=True)
-    return _contained(output_dir)
+    if (run_dir or is_dir) and os.path.basename(input_dir) == "results":
+        return _ensure_output_dir(input_dir)
+    return _ensure_output_dir(os.path.join(input_dir, "results"))
 
 
 # Path separators and control characters: a suffix built from a column name or a method argument must not add a folder.
 _UNSAFE_IN_NAME = re.compile(r"[\x00-\x1f/\\]")
 
 
+def unused_name(path: str) -> str:
+    """
+    ``path`` if nothing is there yet, else the first free ``<stem>-2<ext>``, ``<stem>-3<ext>``, ...
+
+    A tool run twice on the same input with the same suffix used to write over the first result, which a
+    conversation (or another one sharing the workspace) may still be reading, citing or mapping.
+    """
+    stem, ext = os.path.splitext(path)
+    candidate, n = path, 1
+    while os.path.lexists(candidate):
+        n += 1
+        candidate = f"{stem}-{n}{ext}"
+    return candidate
+
+
+def _place(tmp: str, output_path: str) -> None:
+    """
+    Move a finished temp file to ``output_path``, refusing to replace a file already there.
+
+    unused_name() picked a free name, but a parallel call may have taken it since: a hard link fails on an
+    existing name where os.replace would overwrite it.
+    """
+    try:
+        os.link(tmp, output_path)
+    except FileExistsError:
+        # shortcut: a name taken in that moment fails the call, upgrade to retrying the next free name if it shows up
+        raise FileExistsError(
+            f"'{output_path}' was created by another call while this one was writing; nothing was overwritten. "
+            "Next step: run the tool again."
+        ) from None
+    os.unlink(tmp)
+
+
 def _output_path(input_path: str, suffix: str, ext: str = None) -> str:
-    """<output dir for input_path>/<input stem>_<suffix><ext, default the input's>."""
+    """<output dir for input_path>/<input stem>_<suffix><ext, default the input's>, numbered if that name is taken."""
     resolved_path = resolve_path(input_path)
     output_dir = get_output_dir(resolved_path)
     name, orig_ext = os.path.splitext(os.path.basename(resolved_path))
     safe_suffix = _UNSAFE_IN_NAME.sub("_", str(suffix))
-    return os.path.join(output_dir, f"{name}_{safe_suffix}{ext if ext else orig_ext}")
+    return unused_name(os.path.join(output_dir, f"{name}_{safe_suffix}{ext if ext else orig_ext}"))
 
 
 @contextmanager
-def atomic_output(output_path: str, keep_ext: bool = True):
+def atomic_output(output_path: str, keep_ext: bool = True, replace: bool = False):
     """
-    Yield a hidden temp path next to ``output_path``; on success it replaces ``output_path``.
+    Yield a hidden temp path next to ``output_path``; on success it becomes ``output_path``.
 
-    A parallel call or the DataFrame cache reading the file sees the old version or the new one, never a torn one,
-    and a server stopped mid-write leaves no partial file under the final name. Keep the extension for writers that
-    pick the format from it (savefig); without it, scanners looking for *.csv never meet a half-written temp.
-    The stem is shortened so the temp name stays within NAME_MAX whenever the final name does.
+    A reader such as the DataFrame cache never sees a torn file, and a server stopped mid-write leaves no partial
+    file under the final name. An existing ``output_path`` is never replaced (see _place) unless ``replace`` is set,
+    which only a file rebuilt from scratch on every call should use (the provenance log). Keep the extension for
+    writers that pick the format from it (savefig); without it, scanners looking for *.csv never meet a half-written
+    temp. The stem is shortened so the temp name stays within NAME_MAX whenever the final name does.
     """
     folder, name = os.path.split(output_path)
     stem, ext = os.path.splitext(name)
     tmp = os.path.join(folder, f".{stem[:100]}.{uuid.uuid4().hex[:12]}.tmp{ext if keep_ext else ''}")
     try:
         yield tmp
-        os.replace(tmp, output_path)
+        if replace:
+            os.replace(tmp, output_path)
+        else:
+            _place(tmp, output_path)
     except BaseException:
         try:
             os.unlink(tmp)
@@ -217,7 +240,8 @@ def atomic_raster(output_path: str):
     Like atomic_output, for a raster that may come with sidecar files (ENVI/EHdr .hdr, .prj, .aux.xml).
 
     The raster is written under its final name into a hidden folder next to it, so GDAL names the sidecars right.
-    Then stale auxiliary files of the old raster are removed and every new file is moved in, the main file last.
+    Then stale auxiliary files left under that name are removed and every new file is moved in without replacing
+    anything, the main file last.
     """
     folder, name = os.path.split(output_path)
     staging = os.path.join(folder, f".tmp-{uuid.uuid4().hex[:12]}")
@@ -230,13 +254,13 @@ def atomic_raster(output_path: str):
             except FileNotFoundError:
                 pass
         for produced in sorted(os.listdir(staging), key=lambda f: f == name):
-            os.replace(os.path.join(staging, produced), os.path.join(folder, produced))
+            _place(os.path.join(staging, produced), os.path.join(folder, produced))
     finally:
         shutil.rmtree(staging, ignore_errors=True)
 
 
 def save_csv(df, input_path: str, suffix: str) -> str:
-    """Save a DataFrame to results folder next to input file."""
+    """Save a DataFrame as CSV in the folder selected by get_output_dir."""
     output_path = _output_path(input_path, suffix, ".csv")
     with atomic_output(output_path, keep_ext=False) as tmp:
         df.to_csv(tmp, index=False)
@@ -244,7 +268,7 @@ def save_csv(df, input_path: str, suffix: str) -> str:
 
 
 def save_raster(data, meta, input_path: str, suffix: str) -> str:
-    """Save raster data to results folder next to input file."""
+    """Save a raster in the folder selected by get_output_dir."""
     import rasterio
 
     output_path = _output_path(input_path, suffix)
@@ -260,7 +284,7 @@ def save_raster(data, meta, input_path: str, suffix: str) -> str:
 
 
 def save_plot(input_path: str, suffix: str) -> str:
-    """Save matplotlib plot to results folder next to input file."""
+    """Save the current plot as PNG in the folder selected by get_output_dir."""
     import matplotlib.pyplot as plt
 
     output_path = _output_path(input_path, suffix, ".png")
@@ -268,8 +292,3 @@ def save_plot(input_path: str, suffix: str) -> str:
         plt.savefig(tmp, bbox_inches="tight", dpi=150)
     plt.close()
     return output_path
-
-
-def save_file(input_path: str, suffix: str, ext: str = None) -> str:
-    """Get output path for any file type."""
-    return _output_path(input_path, suffix, ext)

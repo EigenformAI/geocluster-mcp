@@ -4,7 +4,7 @@ Geocluster MCP is a [Model Context Protocol](https://modelcontextprotocol.io) se
 
 Paths must resolve inside one workspace. Derived outputs use workspace or conversation-specific `results/` folders. `verify_claims` compares reported numbers against source data.
 
-- **Inputs:** CSV, Excel, and LAS (well logs) for tabular data; GeoTIFF for rasters.
+- **Inputs:** CSV, Excel (`.xls` and `.xlsx`), and LAS (well logs) for tabular data; GeoTIFF for rasters.
 - **Built with:** [FastMCP](https://github.com/jlowin/fastmcp), pandas, GeoPandas, rasterio, scikit-learn, UMAP.
 - **Transport:** SSE by default; shared Streamable HTTP at `/mcp` for runtime conversations.
 
@@ -17,16 +17,16 @@ The default catalog contains 64 tools, grouped below. File arguments use workspa
 ### Inspect & profile
 
 - `list_files(directory)`: list files in a workspace directory.
-- `inspect_dataset(path)`: structural summary; also loads the dataset into the cache for `query_data`.
+- `inspect_dataset(path)`: summarize the dataset's shape, column types, and statistics.
 - `inspect_specific_columns(path, columns, ...)`: per-column stats, unique values, or value counts.
 - `check_missing(path)`: columns with missing values.
 - `inspect_raster(path, verbose)`: raster shape, CRS, bounds, transform, per-band stats.
 - `profile_geochem(path, from_col, to_col, element_cols)`: depth-weighted mean, max, and grade-thickness for assay intervals.
-- `query_data(path, operation, ...)`: filter, sort, threshold, or evaluate an expression against a cached dataset.
+- `query_data(path, operation, ...)`: use `describe`, `correlations`, `head`, `tail`, `value_counts`, `sample`, `percentiles`, or `filter_summary`. The last operation counts rows that match an expression and summarizes their numeric columns.
 
 ### Spatial
 
-- `reproject(path, target_crs, ...)`: reproject a raster, or a CSV of x/y points, to a new CRS.
+- `reproject(path, target_crs, ...)`: reproject vector data with a known CRS or CSV points (supply `x_col`, `y_col`, and `source_crs`). For rasters, use `align_grids` with a reference raster in the target CRS.
 - `resample(path, scale_factor)`: change raster resolution (`0.5` halves, `2.0` doubles).
 - `clip_to_extent(path, min_x, min_y, max_x, max_y, crs)`: clip a raster to a bounding box.
 - `align_grids(source_path, reference_path)`: match a raster to a reference grid and CRS.
@@ -56,7 +56,7 @@ The default catalog contains 64 tools, grouped below. File arguments use workspa
 
 ### Clustering
 
-- `reduce_dimensions(path, columns, method, n_components)`: PCA or UMAP.
+- `reduce_dimensions(path, columns, method, n_components)`: PCA or UMAP. PCA also returns each component's `explained_variance_ratio`.
 - `cluster(path, columns, algorithm, ...)`: k-means or DBSCAN.
 
 ### Visualization
@@ -74,7 +74,7 @@ The default catalog contains 64 tools, grouped below. File arguments use workspa
 
 ### Provenance, export & verification
 
-- `summarize_provenance(workspace_path)`: list every artifact in `results/` with metadata.
+- `summarize_provenance(workspace_path)`: list artifacts and write `provenance_log.json` in `results/` under the active run or, without a run, the workspace root. Pass a directory to select its `results/` folder. During a run, paths outside that run still use the run's `results/` folder.
 - `export_artifact(path, format, ...)`: bundle results as `zip`, `xlsx`, or `geojson`.
 - `verify_claims(claims, path)`: check numeric claims against the source data.
 
@@ -82,11 +82,13 @@ The default catalog contains 64 tools, grouped below. File arguments use workspa
 
 The 19 `geomodel_*` tools cover sessions, hypothesis queries and edits, source ingestion, scientific jobs, original-intent recovery, and review preparation. They call the runtime's private scientific adapter. The adapter owns binding authorization, source capture, and job ownership; MCP never opens the scientific store or runs its workers.
 
-Configure `SCIENTIFIC_RUNTIME_URL` and `SCIENTIFIC_RUNTIME_TOKEN_FILE` through the runtime supervisor. Mutations require a stable caller-selected action key. Reuse the original key and unchanged request after an unknown outcome, rather than submitting a new job.
+To use `geomodel_*`, run the [shared HTTP server](#shared-streamable-http) through the runtime supervisor with `SCIENTIFIC_RUNTIME_URL` and `SCIENTIFIC_RUNTIME_TOKEN_FILE` configured. The runtime scope hook must supply trusted conversation, session, and invocation IDs on every scientific call, including `geomodel_session`. A standalone SSE or stdio server cannot supply that context. On shared HTTP, `run_dir` alone is insufficient.
+
+Mutations require a stable caller-selected action key. Reuse the original key and unchanged request after an unknown outcome, rather than submitting a new job.
 
 ## Setup
 
-Requires Python 3.12 and [uv](https://github.com/astral-sh/uv).
+Requires Python 3.12 or later and [uv](https://github.com/astral-sh/uv). For the scientific integration, use the revision supplied by your runtime. For standalone exploration:
 
 ```bash
 git clone https://github.com/EigenformAI/geocluster-mcp
@@ -126,6 +128,27 @@ For a stdio client, run the imported server directly:
 MCP_WORKSPACE_ROOT=/path/to/your/project uv run python -c 'from main import mcp; mcp.run()'
 ```
 
+### Docker (stdio, as listed in the MCP Registry)
+
+Each release tag publishes `ghcr.io/eigenformai/geocluster-mcp`, listed in the official MCP Registry as `io.github.EigenformAI/geocluster-mcp`. The container speaks stdio, and the folder you mount at `/workspace` is its workspace:
+
+```json
+{
+  "mcpServers": {
+    "geocluster": {
+      "command": "docker",
+      "args": [
+        "run", "-i", "--rm",
+        "--mount", "type=bind,src=/path/to/your/project,dst=/workspace",
+        "ghcr.io/eigenformai/geocluster-mcp:latest"
+      ]
+    }
+  }
+}
+```
+
+The container runs as UID 1000. On Linux, if your user has a different UID, add `"--user", "<your uid>:<your gid>"` before the image name so outputs can be written to the mounted folder.
+
 ## Connecting an MCP client
 
 For an SSE-capable client, point it at the server URL:
@@ -153,7 +176,7 @@ Tools return their generated paths. Publication behavior is tool-specific: the s
 ## Design notes
 
 - **Library loading:** heavy libraries are generally imported within tools; shared mode also warms the threadpool controller before serving concurrent work.
-- **DataFrame cache:** datasets are cached by resolved path with an mtime check and a memory budget, so repeated tool calls on the same file do not re-read it.
+- **DataFrame cache:** `query_data` loads the file on a cache miss. The cache checks modification time, size, and inode before reusing a frame. It evicts the least recently used frames to stay within `MCP_CACHE_MAX_MB` (default 512 MiB). Frames larger than the budget, or half the budget on shared HTTP, are returned without caching.
 - **Workspace isolation:** `resolve_path` refuses any path outside `MCP_WORKSPACE_ROOT`.
 
 ## FAQ
@@ -162,13 +185,15 @@ Tools return their generated paths. Publication behavior is tool-specific: the s
 Clients that support SSE, Streamable HTTP, or stdio through the corresponding startup command. Shared HTTP clients must include the per-call `run_dir` argument.
 
 **Does the server need an API key?**
-Ordinary exploration tools need no API key. Scientific tools require the runtime's private control credential and an authorized scientific binding. The model doing the reasoning lives on the client side, where its API key (if any) is configured.
+Ordinary exploration tools need no API key. Configure your client's model credentials in the client. Scientific tools require the runtime's private control credential and an authorized scientific binding. Optional training uses a separate model proxy and token.
 
 **Can it overwrite or damage my data?**
-Paths outside the workspace are rejected. Derived results go to the selected output folder; repeating an operation can replace its previous generated result. Check a tool's arguments before requesting edits.
+Paths outside the workspace are rejected. Derived results go to the selected output folder and never replace an existing file: repeating an operation writes a numbered copy (`a_log-2.csv`). The raster tools `resample`, `clip_to_extent` and `align_grids`, and `export_artifact` to xlsx or geojson, still write under a fixed name. Check a tool's arguments before requesting edits.
 
 **Is my data sent anywhere?**
-The tools execute locally on your machine. Only what the agent chooses to read back (tool outputs and summaries) reaches whatever model your MCP client is configured to use.
+Exploration tools process files locally. Your MCP client decides which tool outputs to send to its model. Scientific calls go to the runtime's scientific adapter.
+
+If you enable standalone training (`GEOCLUSTER_TRAINING_ENABLED=1`), `generate_hypotheses` sends the session question and recorded tool names and arguments to `TRAINING_LLM_PROXY_URL` (defaults to `LLM_PROXY_URL`). That prompt excludes the recorded tool results. Shared HTTP does not allow training.
 
 **Is it geology-specific, or does it work on any tabular and raster data?**
 The spatial, transform, clustering, anomaly, and plotting tools are generic. The cleaning tools (`validate_geology`, `parse_detection_limits`, `profile_geochem`) assume drillhole and assay conventions.
