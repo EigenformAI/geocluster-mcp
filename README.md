@@ -56,7 +56,7 @@ The default catalog contains 64 tools, grouped below. File arguments use workspa
 
 ### Clustering
 
-- `reduce_dimensions(path, columns, method, n_components)`: PCA or UMAP.
+- `reduce_dimensions(path, columns, method, n_components)`: PCA or UMAP. PCA also returns each component's `explained_variance_ratio`.
 - `cluster(path, columns, algorithm, ...)`: k-means or DBSCAN.
 
 ### Visualization
@@ -128,6 +128,27 @@ For a stdio client, run the imported server directly:
 MCP_WORKSPACE_ROOT=/path/to/your/project uv run python -c 'from main import mcp; mcp.run()'
 ```
 
+### Docker (stdio, as listed in the MCP Registry)
+
+Each release tag publishes `ghcr.io/eigenformai/geocluster-mcp`, listed in the official MCP Registry as `io.github.EigenformAI/geocluster-mcp`. The container speaks stdio, and the folder you mount at `/workspace` is its workspace:
+
+```json
+{
+  "mcpServers": {
+    "geocluster": {
+      "command": "docker",
+      "args": [
+        "run", "-i", "--rm",
+        "--mount", "type=bind,src=/path/to/your/project,dst=/workspace",
+        "ghcr.io/eigenformai/geocluster-mcp:latest"
+      ]
+    }
+  }
+}
+```
+
+The container runs as UID 1000. On Linux, if your user has a different UID, add `"--user", "<your uid>:<your gid>"` before the image name so outputs can be written to the mounted folder.
+
 ## Connecting an MCP client
 
 For an SSE-capable client, point it at the server URL:
@@ -167,7 +188,7 @@ Clients that support SSE, Streamable HTTP, or stdio through the corresponding st
 Ordinary exploration tools need no API key. Configure your client's model credentials in the client. Scientific tools require the runtime's private control credential and an authorized scientific binding. Optional training uses a separate model proxy and token.
 
 **Can it overwrite or damage my data?**
-Paths outside the workspace are rejected. Derived results go to the selected output folder; repeating an operation can replace its previous generated result. Check a tool's arguments before requesting edits.
+Paths outside the workspace are rejected. Derived results go to the selected output folder and never replace an existing file: repeating an operation writes a numbered copy (`a_log-2.csv`). The raster tools `resample`, `clip_to_extent` and `align_grids`, and `export_artifact` to xlsx or geojson, still write under a fixed name. Check a tool's arguments before requesting edits.
 
 **Is my data sent anywhere?**
 Exploration tools process files locally. Your MCP client decides which tool outputs to send to its model. Scientific calls go to the runtime's scientific adapter.
