@@ -194,12 +194,18 @@ def test_supervisory_original_job_is_valid_without_fabricated_engine_read(scienc
 @pytest.mark.parametrize("defect", ["job", "operation", "receipt-job", "receipt-status", "read-receipt", "event"])
 def test_supervisory_rejects_foreign_job_operation_receipt_and_forged_reads(science, monkeypatch, defect):
     value = supervisory("cancel_job", True)
-    if defect == "job": value["job"]["job_id"] = "different-job"
-    elif defect == "operation": value["operation"] = "poll_job"
-    elif defect == "receipt-job": value["receipt"]["job_id"] = "different-job"
-    elif defect == "receipt-status": value["receipt"]["status"] = "cancelled"
-    elif defect == "read-receipt": value["readReceiptId"] = "fabricated-read"
-    else: value["events"][0]["cursor"] = -1
+    if defect == "job":
+        value["job"]["job_id"] = "different-job"
+    elif defect == "operation":
+        value["operation"] = "poll_job"
+    elif defect == "receipt-job":
+        value["receipt"]["job_id"] = "different-job"
+    elif defect == "receipt-status":
+        value["receipt"]["status"] = "cancelled"
+    elif defect == "read-receipt":
+        value["readReceiptId"] = "fabricated-read"
+    else:
+        value["events"][0]["cursor"] = -1
     response = {"schema": "geocluster.science/1", "binding": BINDING, "result": value}
     monkeypatch.setattr(geomodel, "client_factory", lambda: httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(200, json=response))))
     assert call(science, "cancel_job", {"job_id": JOB["job_id"], "reason": "Stop the original job"}).is_error

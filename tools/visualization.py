@@ -53,7 +53,7 @@ def plot_scatter(path: str, x_col: str, y_col: str, color_col: str = None):
 
         df = read_tabular(path)
         if x_col not in df.columns or y_col not in df.columns:
-            return f"Error: Columns not found."
+            return "Error: Columns not found."
 
         plt.figure(figsize=(10, 8))
 
