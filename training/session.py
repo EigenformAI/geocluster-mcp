@@ -80,7 +80,6 @@ class TrainingSession:
         for i, call in enumerate(self.tool_calls, 1):
             code = call.to_code_repr()
             if include_results:
-                # Truncate large results
                 result_str = str(call.result)
                 if len(result_str) > 500:
                     result_str = result_str[:500] + "..."
@@ -209,7 +208,6 @@ class SessionManager:
             self._active_session_id = None
 
 
-# Global session manager instance
 _manager: Optional[SessionManager] = None
 
 

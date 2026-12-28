@@ -66,15 +66,11 @@ def reduce_dimensions(
         scaler = StandardScaler()
         data_scaled = scaler.fit_transform(data)
 
-        info_msg = ""
-
         if method == "pca":
             # PCA (Principal Component Analysis)
             pca = PCA(n_components=n_components)
             components = pca.fit_transform(data_scaled)
 
-            explained_variance = pca.explained_variance_ratio_.tolist()
-            info_msg = f"Retained Info: {sum(explained_variance) * 100:.2f}%"
             suffix = f"pca_{n_components}"
 
         elif method == "umap":
@@ -87,7 +83,6 @@ def reduce_dimensions(
             reducer = umap.UMAP(n_components=n_components, random_state=42)
             components = reducer.fit_transform(data_scaled)
 
-            info_msg = "UMAP preserves local neighbor structure."
             suffix = f"umap_{n_components}"
 
         else:
@@ -102,7 +97,7 @@ def reduce_dimensions(
 
         if method == "pca":
             # how much of the spread each component keeps, so a summary can say it instead of guessing
-            return {"output_path": output_path, "explained_variance_ratio": explained_variance}
+            return {"output_path": output_path, "explained_variance_ratio": pca.explained_variance_ratio_.tolist()}
         return {"output_path": output_path}
 
     except Exception as e:

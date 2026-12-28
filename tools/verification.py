@@ -2,7 +2,7 @@
 # for fast MCP server startup (<2s). After the first call, Python's
 # sys.modules cache makes repeated imports free.
 
-from typing import Optional
+import math
 
 from .config import resolve_path
 from .dataframe_cache import load
@@ -20,9 +20,10 @@ def verify_claims(
 
     Args:
         claims: List of claim dicts, each with:
-            - "value": float — the claimed numeric value
+            - "value": number, or text for an exact match in a string column
             - "column": str — column name in the dataset
             - "operation": "exact"|"mean"|"min"|"max"|"count"|"sum"|"median"|"std"
+              "count" counts nonmissing values in the selected column and row range.
             - "rows": optional [start, end] — 0-indexed row range (inclusive)
             - "tolerance": optional float — relative tolerance, default 0.01 (1%)
         path: Path to the source data file
@@ -31,11 +32,11 @@ def verify_claims(
         dict with keys:
             - "verified": list of claims that matched within tolerance
             - "failed": list of claims that did not match (includes actual value)
-            - "not_found": list of claims where column was missing or operation invalid
+            - "not_found": missing data, malformed claims, or invalid operations
             - "source_file": the resolved path
             - "total_rows": number of rows in the dataset
     """
-    import numpy as np
+    from pandas.api.types import is_string_dtype
 
     resolved = resolve_path(path)
     df = load(resolved)
@@ -53,7 +54,6 @@ def verify_claims(
         row_range = claim.get("rows")
         tolerance = claim.get("tolerance", 0.01)
 
-        # Validate inputs
         if column is None or claimed_value is None:
             not_found.append({
                 **claim,
@@ -61,7 +61,7 @@ def verify_claims(
             })
             continue
 
-        if column not in df.columns:
+        if not isinstance(column, str) or column not in df.columns:
             not_found.append({
                 **claim,
                 "reason": f"column '{column}' not found in dataset",
@@ -69,17 +69,20 @@ def verify_claims(
             })
             continue
 
-        if operation not in valid_operations:
+        if not isinstance(operation, str) or operation not in valid_operations:
             not_found.append({
                 **claim,
                 "reason": f"unknown operation '{operation}', must be one of {sorted(valid_operations)}",
             })
             continue
 
-        # Select data slice
         series = df[column]
-        if row_range and len(row_range) == 2:
-            start, end = int(row_range[0]), int(row_range[1])
+        if "rows" in claim:
+            if (not isinstance(row_range, (list, tuple)) or len(row_range) != 2
+                    or not all(type(index) is int for index in row_range)):
+                not_found.append({**claim, "reason": "rows must be an inclusive pair of integers"})
+                continue
+            start, end = row_range
             if start < 0 or end >= len(df) or start > end:
                 not_found.append({
                     **claim,
@@ -88,43 +91,46 @@ def verify_claims(
                 continue
             series = series.iloc[start:end + 1]
 
-        # Compute actual value
         try:
-            numeric_series = series.dropna()
-            if operation == "count":
-                actual = float(len(series))
-            elif operation == "exact":
-                # Check if the claimed value exists in the series
-                if numeric_series.dtype == object:
-                    # String column — exact match
-                    if str(claimed_value) in numeric_series.values:
-                        verified.append({**claim, "actual": claimed_value, "match": True})
-                    else:
-                        failed.append({**claim, "actual": None, "reason": "value not found in column"})
-                    continue
+            if type(tolerance) not in (int, float) or not math.isfinite(tolerance) or tolerance < 0:
+                raise ValueError("tolerance must be a finite, nonnegative number")
+            if type(claimed_value) not in (str, int, float):
+                raise ValueError("value must be a number or text")
+            non_null = series.dropna()
+            if operation == "exact" and is_string_dtype(series.dtype):
+                if str(claimed_value) in non_null.values:
+                    verified.append({**claim, "actual": claimed_value, "match": True})
                 else:
-                    numeric_series = numeric_series.astype(float)
-                    # Check if any value is close
-                    if len(numeric_series) == 0:
-                        not_found.append({**claim, "reason": "no non-null values in range"})
-                        continue
-                    closest = numeric_series.iloc[(numeric_series - float(claimed_value)).abs().argmin()]
-                    actual = float(closest)
+                    failed.append({**claim, "actual": None, "reason": "value not found in column"})
+                continue
+
+            claimed_float = float(claimed_value)
+            if not math.isfinite(claimed_float):
+                raise ValueError("value must be finite")
+            if operation == "count":
+                actual = float(len(non_null))
+            elif operation == "exact":
+                numeric_series = non_null.astype(float)
+                if len(numeric_series) == 0:
+                    not_found.append({**claim, "reason": "no non-null values in range"})
+                    continue
+                closest = numeric_series.iloc[(numeric_series - claimed_float).abs().argmin()]
+                actual = float(closest)
             else:
-                numeric_series = numeric_series.astype(float)
+                numeric_series = non_null.astype(float)
                 if len(numeric_series) == 0:
                     not_found.append({**claim, "reason": "no non-null numeric values in range"})
                     continue
                 actual = float(getattr(numeric_series, operation)())
-        except (ValueError, TypeError) as e:
+            if not math.isfinite(actual):
+                raise ValueError("operation returned a non-finite value")
+        except (ValueError, TypeError, OverflowError) as e:
             not_found.append({
                 **claim,
                 "reason": f"computation error: {str(e)}",
             })
             continue
 
-        # Compare within tolerance
-        claimed_float = float(claimed_value)
         if claimed_float == 0 and actual == 0:
             match = True
         elif claimed_float == 0:
