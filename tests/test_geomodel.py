@@ -5,10 +5,8 @@ import json
 
 import httpx
 import pytest
-from fastmcp import Client, FastMCP
+from fastmcp import Client
 from jsonschema import Draft7Validator, ValidationError
-
-from tools import config, runctx
 
 
 def test_inventory_and_engine_schema():
@@ -26,15 +24,9 @@ def test_inventory_and_engine_schema():
         Draft7Validator.check_schema(output_schema(operation))
 
 
-def test_response_loss_reuses_original_action_and_structured_result(tmp_path, monkeypatch):
+def test_response_loss_reuses_original_action_and_structured_result(science, monkeypatch):
     from tools import geomodel
 
-    monkeypatch.setattr(config, "WORKSPACE_ROOT", str(tmp_path))
-    monkeypatch.setattr(runctx, "SHARED", True)
-    token = tmp_path / "control"
-    token.write_text("private-control")
-    monkeypatch.setenv("SCIENTIFIC_RUNTIME_URL", "http://127.0.0.1:3001/internal/science")
-    monkeypatch.setenv("SCIENTIFIC_RUNTIME_TOKEN_FILE", str(token))
     calls = []
     receipt = {"command_id": "c1", "diagnostics": [], "payload_digest": "digest", "receipt_id": "r1",
                "recorded_at": "now", "status": "applied", "validations_passed": [], "written_revisions": []}
@@ -53,9 +45,6 @@ def test_response_loss_reuses_original_action_and_structured_result(tmp_path, mo
             "projectId": "p", "scientificProjectId": "s", "bindingEpoch": "e"}, "intentId": "original-intent", "result": receipt})
 
     monkeypatch.setattr(geomodel, "client_factory", lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler)))
-    server = FastMCP("science")
-    server.add_middleware(runctx.RunDirMiddleware())
-    geomodel.register_tools(server)
     args = {"batch": {"operations": []}, "command_id": "c1", "idempotency_key": "stable-action",
             "run_dir": "runs/ses_root", "actingSessionId": "ses_child", "rootConversationId": "ses_root",
             "invocationId": "call-1"}
@@ -64,7 +53,7 @@ def test_response_loss_reuses_original_action_and_structured_result(tmp_path, mo
     if "ops" in batch_schema.get("properties", {}):
         args["batch"] = {"ops": []}
     async def journey():
-        async with Client(server) as client:
+        async with Client(science) as client:
             first = await client.call_tool("geomodel_apply", copy.deepcopy(args), raise_on_error=False)
             assert first.is_error
             assert "original" in first.content[0].text
@@ -103,25 +92,18 @@ def test_compact_results_do_not_dump_artifact_bytes():
     assert without_credentials({"job": {"session_id": "owner", "token": "never-output", "access_token": "secret"}}) == {"job": {"session_id": "owner"}}
 
 
-def test_capabilities_use_private_get_without_engine_credentials(tmp_path, monkeypatch):
+def test_capabilities_use_private_get_without_engine_credentials(science, monkeypatch):
     from tools import geomodel
-    monkeypatch.setattr(config, "WORKSPACE_ROOT", str(tmp_path))
-    monkeypatch.setattr(runctx, "SHARED", True)
-    token = tmp_path / "control"
-    token.write_text("private-control")
-    monkeypatch.setenv("SCIENTIFIC_RUNTIME_URL", "http://127.0.0.1:3001/internal/science")
-    monkeypatch.setenv("SCIENTIFIC_RUNTIME_TOKEN_FILE", str(token))
+
     def handler(request):
         assert request.method == "GET" and request.url.path == "/internal/science/capabilities"
         assert "authorization" not in request.headers
         return httpx.Response(200, json={"schema": "geocluster.science/1", "binding": None,
             "result": {"executionProfile": "development", "releaseQualified": False, "available": False}})
     monkeypatch.setattr(geomodel, "client_factory", lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler)))
-    server = FastMCP("science")
-    server.add_middleware(runctx.RunDirMiddleware())
-    geomodel.register_tools(server)
+
     async def journey():
-        async with Client(server) as client:
+        async with Client(science) as client:
             result = await client.call_tool("geomodel_session", {"run_dir": "runs/ses_root", "actingSessionId": "ses_child",
                 "rootConversationId": "ses_root", "invocationId": "call-1"})
             assert result.structured_content["result"]["capabilities"]["releaseQualified"] is False
