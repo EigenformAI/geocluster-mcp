@@ -9,6 +9,9 @@ def log_transform(path: str, columns: list[str], base: str = "e"):
     try:
         import numpy as np
 
+        if base not in ("e", "10"):
+            return "Error: Logarithm base must be 'e' or '10'."
+
         df = read_tabular(path)
         df_new = df.copy()
 
@@ -31,24 +34,22 @@ def log_transform(path: str, columns: list[str], base: str = "e"):
         return f"Error: {str(e)}"
 
 
+def _scale_columns(df, columns, scaler, suffix):
+    data = df[columns]
+    transformed = scaler.fit_transform(data.fillna(data.mean()))
+    result = df.copy()
+    for i, col in enumerate(columns):
+        result[f"{col}_{suffix}"] = transformed[:, i]
+    return result
+
+
 def standardize(path: str, columns: list[str]):
     """Z-score standardize columns (mean=0, std=1)."""
     try:
         from sklearn.preprocessing import StandardScaler
 
         df = read_tabular(path)
-        scaler = StandardScaler()
-
-        data = df[columns].fillna(df[columns].mean())
-        transformed = scaler.fit_transform(data)
-
-        df_new = df.copy()
-        new_cols = []
-        for i, col in enumerate(columns):
-            new_col_name = f"{col}_z"
-            df_new[new_col_name] = transformed[:, i]
-            new_cols.append(new_col_name)
-
+        df_new = _scale_columns(df, columns, StandardScaler(), "z")
         output_path = save_csv(df_new, path, "std")
 
         return {"output_path": output_path}
@@ -63,18 +64,10 @@ def normalize(path: str, columns: list[str], method: str = "minmax"):
 
         df = read_tabular(path)
 
-        if method == "minmax":
-            scaler = MinMaxScaler()
-        else:
+        if method != "minmax":
             return "Error: Only 'minmax' method supported currently."
 
-        data = df[columns].fillna(df[columns].mean())
-        transformed = scaler.fit_transform(data)
-
-        df_new = df.copy()
-        for i, col in enumerate(columns):
-            df_new[f"{col}_norm"] = transformed[:, i]
-
+        df_new = _scale_columns(df, columns, MinMaxScaler(), "norm")
         output_path = save_csv(df_new, path, "norm")
         return {"status": "success", "output_path": output_path}
     except Exception as e:
@@ -84,6 +77,9 @@ def normalize(path: str, columns: list[str], method: str = "minmax"):
 def smooth(path: str, columns: list[str], window: int = 3, method: str = "mean"):
     """Rolling window smooth. method: 'mean' or 'median'."""
     try:
+        if method not in ("mean", "median"):
+            return "Error: Smoothing method must be 'mean' or 'median'."
+
         df = read_tabular(path)
         df_new = df.copy()
 
@@ -196,7 +192,6 @@ def filter_rows(path: str, column: str, operator: str, value: str = ""):
         elif operator == "contains":
             mask = col.astype(str).str.contains(str(value), case=False, na=False)
         elif operator in ("in", "not_in"):
-            # Parse comma-separated values, coerce to column dtype
             raw_values = [v.strip() for v in str(value).split(",") if v.strip()]
             if pd.api.types.is_numeric_dtype(col):
                 typed_values = []
@@ -212,7 +207,6 @@ def filter_rows(path: str, column: str, operator: str, value: str = ""):
             else:
                 mask = ~col.isin(typed_values)
         else:
-            # Try numeric comparison first, fall back to string
             try:
                 typed_value = float(value) if pd.api.types.is_numeric_dtype(col) else value
             except (ValueError, TypeError):
@@ -267,8 +261,14 @@ def convert_dtype(path: str, columns: list[str], dtype: str = "numeric", errors:
             if dtype == "numeric":
                 df_new[col] = pd.to_numeric(df_new[col], errors=errors)
             elif dtype == "int":
-                df_new[col] = pd.to_numeric(df_new[col], errors=errors)
-                df_new[col] = df_new[col].astype("Int64")  # nullable int
+                numbers = pd.to_numeric(df_new[col], errors=errors)
+                if errors == "coerce":
+                    # Masking a plain unsigned array would round large integers via float64.
+                    if pd.api.types.is_unsigned_integer_dtype(numbers):
+                        numbers = numbers.astype("UInt64")
+                    numbers = numbers.where(numbers.between(-(2**63), 2**63, inclusive="left"))
+                    numbers = numbers.where(numbers % 1 == 0)
+                df_new[col] = numbers.astype("Int64")
             elif dtype == "float":
                 df_new[col] = pd.to_numeric(df_new[col], errors=errors).astype(float)
             elif dtype == "str":

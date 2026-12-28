@@ -64,21 +64,20 @@ def summarize_provenance(workspace_path: str = None):
 
 
 def export_artifact(path: str = "all", format: str = "zip", workspace_path: str = None):
-    """Export results. path: file or 'all'. format: 'zip', 'xlsx', 'geojson'."""
-    if workspace_path:
-        output_dir = get_output_dir(workspace_path)
-    elif path != "all" and os.path.exists(path):
-        output_dir = get_output_dir(path)
-    else:
-        output_dir = default_results_dir()  # was "results", relative to the server cwd
-
-    # Validate path containment for non-"all" paths (X-1 invariant)
+    """Archive a file or 'all' results as zip, or convert one CSV to xlsx or geojson."""
     resolved_file = None
     if path != "all":
         try:
             resolved_file = resolve_path(path)
         except ValueError as e:
             return f"Error: {str(e)}"
+
+    if workspace_path:
+        output_dir = get_output_dir(workspace_path)
+    elif resolved_file and os.path.exists(resolved_file):
+        output_dir = get_output_dir(resolved_file)
+    else:
+        output_dir = default_results_dir()
 
     if format == "zip":
         timestamp = int(time.time())
@@ -99,7 +98,8 @@ def export_artifact(path: str = "all", format: str = "zip", workspace_path: str 
                         if file == zip_name or file.startswith("."):  # temps of writes in progress
                             continue
                         try:
-                            zipf.write(os.path.join(root, file), file)
+                            member = os.path.join(root, file)
+                            zipf.write(member, os.path.relpath(member, output_dir))
                         except FileNotFoundError:  # replaced or removed while walking
                             continue
             else:
@@ -107,20 +107,23 @@ def export_artifact(path: str = "all", format: str = "zip", workspace_path: str 
 
         return {"status": "success", "output_path": zip_path}
 
-    elif format == "xlsx":
-        if not path.endswith(".csv"):
-            return "Error: xlsx export only works for CSV files."
+    if format not in ("xlsx", "geojson"):
+        return "Error: Format not supported. Use 'zip', 'xlsx', or 'geojson'."
+    if not resolved_file or not resolved_file.lower().endswith(".csv"):
+        return f"Error: {format} export only works for CSV files."
+    stem = os.path.splitext(os.path.basename(resolved_file))[0]
+    output_path = os.path.join(output_dir, f"{stem}.{format}")
 
+    if format == "xlsx":
         try:
             import pandas as pd
             df = pd.read_csv(resolved_file)
-            excel_path = resolved_file.replace(".csv", ".xlsx")
-            df.to_excel(excel_path, index=False)
-            return {"status": "success", "output_path": excel_path}
+            with atomic_output(output_path) as tmp:
+                df.to_excel(tmp, index=False)
         except Exception as e:
             return f"Error converting to Excel: {str(e)}"
 
-    elif format == "geojson":
+    else:
         try:
             import pandas as pd
             import geopandas as gpd
@@ -149,10 +152,9 @@ def export_artifact(path: str = "all", format: str = "zip", workspace_path: str 
             gdf = gpd.GeoDataFrame(
                 df, geometry=gpd.points_from_xy(df[x_col], df[y_col])
             )
-            geojson_path = resolved_file.replace(".csv", ".geojson")
-            gdf.to_file(geojson_path, driver="GeoJSON")
-            return {"status": "success", "output_path": geojson_path}
+            with atomic_output(output_path) as tmp:
+                gdf.to_file(tmp, driver="GeoJSON", layer=stem)
         except Exception as e:
             return f"Error converting to GeoJSON: {str(e)}"
 
-    return "Error: Format not supported. Use 'zip', 'xlsx', or 'geojson'."
+    return {"status": "success", "output_path": output_path}

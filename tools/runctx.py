@@ -10,8 +10,8 @@ validation like any unknown keyword. main.py sets SHARED for the shared server, 
   write into the shared workspace.
 - threaded(): runs a sync tool in a worker thread (anyio.to_thread copies the ContextVar), so one conversation's slow
   tool doesn't stall the others. Bounded by a global limiter and a per-run limiter. A cancelled call returns at once
-  and its thread runs to completion in the background (abandon_on_cancel=True); outputs are written atomically, so an
-  abandoned or killed thread never leaves a partial file. Shielding the call instead kept a SIGTERM'd server alive
+  and its thread can keep writing in the background (abandon_on_cancel=True). Only staged writes protect the final
+  path from partial data if the server stops mid-write. Shielding the call instead kept a SIGTERM'd server alive
   until the tool finished (over 60 s for a UMAP, measured 2026-10-01). An abandoned thread no longer holds its limiter
   slot; in_flight() still counts it.
 - warm_up(): builds sklearn's threadpool controller before any tool thread exists (see its docstring).
@@ -23,7 +23,6 @@ from __future__ import annotations
 
 import asyncio
 import functools
-import inspect
 import logging
 import os
 import sys
@@ -105,12 +104,22 @@ class RunDirMiddleware(Middleware):
                 "is invalid."
             ) from exc
         session = _acting_session(context)
+        science_token = None
+        if name.startswith("geomodel_"):
+            from .geomodel import CALL_ATTRIBUTION, HOOK_FIELDS
+            trusted = {key: args.pop(key, None) for key in HOOK_FIELDS}
+            root = raw.split("/")[1]
+            if trusted["rootConversationId"] != root or not all(isinstance(value, str) and value for value in trusted.values()):
+                raise ToolError(f"geophysics {name}: trusted scientific scope is missing or invalid. Next step: restart the runtime scope hook.")
+            science_token = CALL_ATTRIBUTION.set({"kind": "agent", **trusted})
         token = _cfg._CALL_RUN_DIR.set(run_dir)
         t0 = time.monotonic()
         log.info("call-start tool=%s run_dir=%s session=%r", name, raw, session)
         try:
             return await call_next(context)
         finally:
+            if science_token is not None:
+                CALL_ATTRIBUTION.reset(science_token)
             _cfg._CALL_RUN_DIR.reset(token)
             log.info("call-end tool=%s run_dir=%s session=%r dur_ms=%d", name, raw, session,
                      (time.monotonic() - t0) * 1000)
@@ -145,9 +154,6 @@ def _limiters(run_dir):
 
 def threaded(fn):
     """Register a sync tool through this: in shared mode it runs in a worker thread, otherwise inline as before."""
-    if inspect.iscoroutinefunction(fn):
-        return fn
-
     def counted(*args, **kwargs):
         global _running
         with _running_lock:

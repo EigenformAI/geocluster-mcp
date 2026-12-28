@@ -2,12 +2,11 @@
 # bodies for fast MCP startup (<2s). See config.py header for rationale.
 
 import ast
-import os
 
-from .config import save_raster, save_csv, get_output_dir, read_tabular, resolve_path
+from .config import save_raster, save_csv, read_tabular, resolve_path
 
 
-def _validate_band_math_expr(expression: str, allowed_names: set[str]) -> None:
+def _validate_band_math_expr(expression: str, allowed_names: set[str]) -> ast.Expression:
     """Validate a band math expression using AST analysis.
 
     Raises ValueError if the expression contains unsafe operations.
@@ -77,6 +76,7 @@ def _validate_band_math_expr(expression: str, allowed_names: set[str]) -> None:
         if isinstance(node, ast.Tuple):
             continue
         raise ValueError(f"Unsafe AST node type: {type(node).__name__}")
+    return tree
 
 
 def select_bands(path: str, indices: list[int]):
@@ -104,38 +104,48 @@ def select_bands(path: str, indices: list[int]):
 
 
 def band_math(path: str, expression: str):
-    """Band math on raster. Use b1,b2.. e.g. '(b1-b2)/(b1+b2)'."""
+    """Band math on raster, e.g. '(b1-b2)/(b1+b2)'.
+    A pixel is NoData if it is missing in any band used in the expression."""
     try:
         import numpy as np
         import rasterio
 
         with rasterio.open(resolve_path(path)) as src:
             meta = src.meta.copy()
-            bands = {f"b{i}": src.read(i) for i in range(1, src.count + 1)}
-
             # AST-validate expression before evaluation (X-2 invariant)
-            allowed_names = set(bands.keys()) | {"np"}
+            allowed_names = {f"b{i}" for i in src.indexes} | {"np"}
             try:
-                _validate_band_math_expr(expression, allowed_names)
+                tree = _validate_band_math_expr(expression, allowed_names)
             except ValueError as e:
                 return f"Error: Unsafe expression — {e}"
 
+            # Promote before arithmetic. Keep the combined mask even for functions
+            # like np.where that return a plain array without the input masks.
+            names = {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)}
+            bands = {}
+            missing = np.zeros(src.shape, dtype=bool)
+            for name in names - {"np"}:
+                band = src.read(int(name[1:]), masked=True, out_dtype="float64")
+                missing |= band.mask
+                bands[name] = band
+
             try:
                 result = eval(
-                    compile(ast.parse(expression, mode="eval"), "<band_math>", "eval"),
+                    compile(tree, "<band_math>", "eval"),
                     {"__builtins__": {}, "np": np, **bands},
                 )
             except Exception as math_err:
                 return f"Error in math expression: {str(math_err)}"
 
-            if isinstance(result, (int, float)):
-                result = np.full(src.shape, result, dtype=np.float32)
-
-            meta.update({"dtype": "float32", "count": 1})
+            result = np.ma.asarray(result, dtype=np.float32)
+            if result.ndim and result.shape != src.shape:
+                return "Error: Band math must produce one value per pixel."
+            result = np.where(missing, np.nan, result.filled(np.nan))
+            meta.update({"dtype": "float32", "count": 1, "nodata": np.nan})
 
             safe_expr = "".join(c for c in expression if c.isalnum())
             output_path = save_raster(
-                result.astype(np.float32), meta, path, f"math_{safe_expr}"
+                result, meta, path, f"math_{safe_expr}"
             )
 
             return {"output_path": output_path}
@@ -160,7 +170,7 @@ def compute_gradient(path: str, method: str = "sobel"):
             else:
                 return "Error: Only 'sobel' method is supported currently."
 
-            meta.update({"dtype": "float32"})
+            meta.update({"dtype": "float32", "count": 1})
 
             output_path = save_raster(edges.astype(np.float32), meta, path, "gradient")
 
@@ -197,7 +207,7 @@ def texture_features(path: str, method: str = "entropy"):
             else:
                 return "Error: Only 'entropy' method supported currently."
 
-            meta.update({"dtype": "float32"})
+            meta.update({"dtype": "float32", "count": 1})
             output_path = save_raster(
                 result.astype(np.float32), meta, path, f"texture_{method}"
             )
@@ -230,7 +240,6 @@ def compute_ratios(path: str, pairs: list[str]):
     try:
         df = read_tabular(path)
         df_new = df.copy()
-        created_cols = []
 
         for pair in pairs:
             if "/" not in pair:
@@ -243,7 +252,6 @@ def compute_ratios(path: str, pairs: list[str]):
             denominator = df[den].replace(0, float("nan"))
             col_name = f"{num}_over_{den}"
             df_new[col_name] = df[num] / denominator
-            created_cols.append(col_name)
 
         output_path = save_csv(df_new, path, "ratios")
 
@@ -259,7 +267,8 @@ def aggregate(
     x_col: str = "Easting",
     y_col: str = "Northing",
 ):
-    """Aggregate by grid ('grid:50') or column ('col:RockType'). statistic: mean/median/max/min/sum/count."""
+    """Aggregate by grid ('grid:50') or column ('col:RockType'). statistic: mean/median/max/min/sum/count.
+    Count measures non-null values of the first numeric column excluding coordinates and group keys."""
     try:
         import numpy as np
 
@@ -268,7 +277,7 @@ def aggregate(
         if spatial_op.startswith("grid:"):
             try:
                 resolution = float(spatial_op.split(":")[1])
-            except:
+            except ValueError:
                 return "Error: Invalid grid format. Use 'grid:50' (number)."
 
             if x_col not in df.columns or y_col not in df.columns:
@@ -300,9 +309,13 @@ def aggregate(
             df_agg = df.groupby(group_cols)[numeric_cols].median().reset_index()
         elif statistic == "max":
             df_agg = df.groupby(group_cols)[numeric_cols].max().reset_index()
+        elif statistic == "min":
+            df_agg = df.groupby(group_cols)[numeric_cols].min().reset_index()
         elif statistic == "sum":
             df_agg = df.groupby(group_cols)[numeric_cols].sum().reset_index()
         elif statistic == "count":
+            if not numeric_cols:
+                return "Error: Count requires a numeric column other than coordinates and group keys."
             df_agg = (
                 df.groupby(group_cols)[numeric_cols[0]]
                 .count()
@@ -310,7 +323,7 @@ def aggregate(
                 .rename(columns={numeric_cols[0]: "count"})
             )
         else:
-            return "Error: Statistic not supported. Use mean/median/max/sum."
+            return "Error: Statistic not supported. Use mean/median/max/min/sum/count."
 
         safe_op = spatial_op.replace(":", "_")
         output_path = save_csv(df_agg, path, f"agg_{safe_op}_{statistic}")

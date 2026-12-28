@@ -3,7 +3,6 @@ import os
 
 from fastmcp import FastMCP
 
-# Import tools from your modules
 from tools.hygiene import list_files, inspect_dataset, check_missing, inspect_raster, inspect_specific_columns, profile_geochem, query_data
 from tools.spatial import reproject, resample, clip_to_extent, align_grids
 from tools.transforms import normalize, standardize, log_transform, smooth, pivot, melt, merge_datasets, filter_rows, convert_dtype
@@ -146,11 +145,8 @@ def _install_training(mcp_server: FastMCP) -> None:
     mcp_server.tool()(get_training_stats)
 
 
-# --- Register Tools ---
-
 # Section A: Hygiene
 mcp.tool()(threaded(list_files))
-# mcp.tool()(get_dataset_schema)
 mcp.tool()(threaded(inspect_dataset))
 mcp.tool()(threaded(inspect_specific_columns))
 mcp.tool()(threaded(inspect_raster))
@@ -228,6 +224,10 @@ mcp.tool()(threaded(verify_claims))
 if TRAINING_ENABLED:
     _install_training(mcp)
 
+
+# Section M: scientific owner facade, registry schemas and structured output.
+from tools.geomodel import register_tools as register_geomodel_tools  # noqa: E402
+register_geomodel_tools(mcp)
 
 def configure(env=os.environ) -> dict:
     """
