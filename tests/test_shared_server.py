@@ -11,6 +11,7 @@ import asyncio
 import logging
 import threading
 import time
+from asyncio import run
 
 import pytest
 from fastmcp import Client, FastMCP
@@ -18,10 +19,6 @@ from fastmcp import Client, FastMCP
 import main
 import tools.config as cfg
 from tools import runctx
-
-
-def run(coro):
-    return asyncio.run(coro)
 
 
 def text(result) -> str:

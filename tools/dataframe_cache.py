@@ -98,7 +98,7 @@ def _evict_locked() -> list:
     return evicted
 
 
-def load(path: str, force_reload: bool = False) -> pd.DataFrame:
+def load(path: str) -> pd.DataFrame:
     """Load DataFrame, cache by resolved path. Auto-invalidates on file change."""
     global _total_bytes
     resolved = resolve_path(path)
@@ -113,16 +113,15 @@ def load(path: str, force_reload: bool = False) -> pd.DataFrame:
     frame = flight = None
     with _lock:
         hit = _cache.get(resolved)
-        if not force_reload and hit is not None and hit[1] == version:
+        if hit is not None and hit[1] == version:
             _cache[resolved] = (hit[0], version, time.monotonic(), hit[3])
             _stats["hits"] += 1
             frame = hit[0]
         else:
-            flight = None if force_reload else _inflight.get(key)
+            flight = _inflight.get(key)
             if flight is None:
                 mine = Future()
-                if not force_reload:
-                    _inflight[key] = mine
+                _inflight[key] = mine
     if frame is not None:  # the copy walks every column: made outside the lock
         logger.debug(f"Cache HIT: {resolved}")
         return frame.copy(deep=False)
@@ -195,15 +194,12 @@ def get(path: str) -> Optional[pd.DataFrame]:
     return None
 
 
-def drop(path: str = None):
-    """Drop one or all cached DataFrames."""
+def drop():
+    """Clear all cached frames without resetting the statistics."""
     global _total_bytes
     with _lock:
-        if path:
-            _forget_locked(resolve_path(path))
-        else:
-            _cache.clear()
-            _total_bytes = 0
+        _cache.clear()
+        _total_bytes = 0
 
 
 def stats() -> dict:

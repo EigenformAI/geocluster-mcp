@@ -27,5 +27,5 @@ dependencies = [
     "seaborn>=0.13.2",
     "shapely>=2.1.2",
     "uvicorn>=0.40.0",
-    "xarray>=2026.1.0",
+    "xlrd>=2.0.1",
 ]
