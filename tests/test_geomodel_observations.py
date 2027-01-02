@@ -129,6 +129,54 @@ def test_explicit_artifact_page_contains_actual_bytes_no_product_locator(science
     assert "/science/products/" not in json.dumps(result.structured_content)
 
 
+def planning_page(data, **page):
+    return {"byte_count": 1, "data": data, "exhaustive": True, "read_receipt_id": "r", "recipes_digest": "d", "registry_digest": "d", **page}
+
+
+def test_text_keeps_every_field_of_a_read_at_any_depth_and_length(science, monkeypatch):
+    profiles = [{"operation": "compile_predict", "profile": "compile-predict-dev/0", "requires_runner_digest": False,
+                 "required_manifest_pins": ["expected_simpeg_manifest_digest"],
+                 "state": {"kind": "unavailable", "code": "production_metadata_missing", "message": "\n" * 2000}}] * 40
+    value = planning_page({"kind": "items", "items": [{"kind": "compile_runtime", "descriptor_digest": "d",
+                                                       "descriptor": {"profiles": profiles, "qualifiers": ["unqualified"] * 40}}]})
+    sent = []
+
+    def handler(request):
+        sent.append(json.loads(request.content)["request"])
+        return httpx.Response(200, json={"schema": "geocluster.science/1", "binding": BINDING, "result": value})
+    monkeypatch.setattr(geomodel, "client_factory", lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    result = call(science, "list_operations", {})
+    text = result.content[0].text
+    shown = json.loads(text, object_hook=lambda item: "".join(item["joined_text"]) if "joined_text" in item else item)
+    assert shown["result"] == result.structured_content["result"] == value
+    # A client saves a result this long and shows at most 2,000 characters of each line.
+    assert max(map(len, text.splitlines())) < 2000
+    call(science, "list_operations", {"max_bytes": 4000})
+    assert [request["max_bytes"] for request in sent] == [geomodel.PAGE_BYTES, 4000]
+
+
+def test_document_and_artifact_pages_show_their_text(science, monkeypatch):
+    def reply(value):
+        response = {"schema": "geocluster.science/1", "binding": BINDING, "result": value}
+        monkeypatch.setattr(geomodel, "client_factory", lambda: httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(200, json=response))))
+    content = '{"unit":"µGal","sign":"😀"}'.encode()
+
+    def page(start, end):
+        reply(planning_page({"kind": "range", "digest": "d", "offset": start, "size_bytes": len(content), "data_hex": content[start:end].hex()}))
+        result = call(science, "list_operations", {"projection": {"kind": "range", "handle": "h"}})
+        shown = json.loads(result.content[0].text)["result"]["data"]
+        return bytes.fromhex(shown.get("hex_before_text", "")) + shown["text"].encode() + bytes.fromhex(shown.get("hex_after_text", ""))
+    # Pages join exactly wherever they are cut, also inside a character.
+    for size in range(1, len(content)):
+        assert b"".join(page(start, min(start + size, len(content))) for start in range(0, len(content), size)) == content
+
+    artifact = {"byte_count": len(content), "data_hex": content.hex(), "descriptor": {"digest": "d", "media_type": "application/json", "role": "metrics", "schema_profile": "metrics/0", "size_bytes": len(content)},
+                "exhaustive": True, "offset": 0, "producers": [], "producers_exhaustive": True, "producing_job_id": "j", "read_receipt_id": "r", "representation_revisions": []}
+    reply(artifact)
+    result = call(science, "fetch_artifact", {"digest": "d", "offset": 0, "max_bytes": 100})
+    assert json.loads(json.loads(result.content[0].text)["result"]["text"]) == {"unit": "µGal", "sign": "😀"}
+
+
 def test_actual_runtime_science_http_pending_resume_and_expired_poll(science, tmp_path, monkeypatch):
     env = dict(os.environ)
     fixture = Path(__file__).with_name("science_http_fixture.mjs")

@@ -84,11 +84,8 @@ def test_identity_overrides_rejected():
             Draft7Validator(schema).validate({key: "forged"})
 
 
-def test_compact_results_do_not_dump_artifact_bytes():
-    from tools.geomodel import compact, without_credentials
-    result = compact({"job_id": "j", "data_hex": "abcdef" * 1000, "values": list(range(1000))})
-    assert "abcdef" not in json.dumps(result)
-    assert len(json.dumps(result)) < 1000
+def test_credentials_are_removed_from_results():
+    from tools.geomodel import without_credentials
     assert without_credentials({"job": {"session_id": "owner", "token": "never-output", "access_token": "secret"}}) == {"job": {"session_id": "owner"}}
 
 
